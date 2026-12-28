@@ -1,0 +1,36 @@
+# Builds smooth.exe for Windows on ARM. Run it from the Actions tab.
+name: Windows ARM64 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-pc-windows-msvc
+
+      - name: Run the project's tests on ARM64
+        run: cargo test --workspace --locked --target aarch64-pc-windows-msvc
+
+      # The updater downloads "smooth.exe", which is the x64 program. Make this build look
+      # for an ARM64 file instead, so an update cannot replace it with the x64 one.
+      - name: Keep updates from installing the x64 program
+        shell: bash
+        run: |
+          f=crates/core/src/release.rs
+          sed -i 's/^const FILE: &str = "smooth.exe";/const FILE: \&str = "smooth-arm64.exe";/' "$f"
+          grep -q '^const FILE: &str = "smooth-arm64.exe";' "$f"
+
+      - run: cargo build --release --locked -p smooth-shell --target aarch64-pc-windows-msvc
+      - run: target\aarch64-pc-windows-msvc\release\smooth.exe --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smooth-arm64
+          path: target/aarch64-pc-windows-msvc/release/smooth.exe
+          if-no-files-found: error
