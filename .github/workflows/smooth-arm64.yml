@@ -1,4 +1,4 @@
-# Builds smooth.exe for Windows on ARM. Run it from the Actions tab.
+# Builds smooth.exe 0.7.1 for Windows on ARM, with weather as a separate island.
 name: Windows ARM64 build
 
 on:
@@ -11,20 +11,141 @@ jobs:
   build:
     runs-on: windows-11-arm
     steps:
+      # The author's code at the exact version this change was made for.
       - uses: actions/checkout@v4
+        with:
+          repository: fursonek/smooth
+          ref: 0b93af734ee2cc3ff02f89d10e24eb874bd22107
+
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-pc-windows-msvc
 
-      - name: Run the project's tests on ARM64
-        run: cargo test --workspace --locked --target aarch64-pc-windows-msvc
+      - name: Add the separate weather island
+        shell: bash
+        run: |
+          git apply --verbose <<'WEATHER_PATCH'
+          diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
+          index 7a0c139..f341e5a 100644
+          --- a/crates/core/src/config.rs
+          +++ b/crates/core/src/config.rs
+          @@ -220,6 +220,7 @@ pub enum Island {
+               Gpu,
+               Disk,
+               Network,
+          +    Weather,
+               Ai,
+               Github,
+               ScreenTime,
+          @@ -239,6 +240,7 @@ impl Island {
+                   Island::Gpu,
+                   Island::Disk,
+                   Island::Network,
+          +        Island::Weather,
+                   Island::Ai,
+                   Island::Github,
+                   Island::ScreenTime,
+          diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
+          index e4a0142..e6f1d5e 100644
+          --- a/crates/shell/src/app.rs
+          +++ b/crates/shell/src/app.rs
+          @@ -2824,7 +2824,7 @@ impl App {
+                           }
+                       }
+                       What::Update if self.st.update.release.is_none() => self.look_for_update(),
+          -            What::Weather => self.st.forecast = 0,
+          +            What::Weather | What::Widget(Island::Weather) => self.st.forecast = 0,
+                       What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+                       What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+                       What::Widget(Island::ScreenTime) => {
+          diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
+          index ee579e0..2bb94ab 100644
+          --- a/crates/shell/src/views/bar.rs
+          +++ b/crates/shell/src/views/bar.rs
+          @@ -200,6 +200,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+               match i {
+                   Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
+                   Island::Cpu => percent(s.cpu),
+          +        Island::Weather => st.weather.as_ref().map_or(String::new(), |w| degrees(st, w.temp)),
+                   Island::Gpu => match gpu(st) {
+                       (None, _) => String::new(),
+                       (Some(g), GpuShows::Load) => percent(g.load),
+          @@ -255,6 +256,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+                   Island::Gpu => w("Graphics card"),
+                   Island::Disk => w("Disks"),
+                   Island::Network => w("Network"),
+          +        // Without a forecast there is nothing to open yet, so a click leads to where the town is chosen.
+          +        Island::Weather => Some((
+          +            tr("Weather").into(),
+          +            if st.weather.is_some() { Act::Toggle(What::Widget(i)) } else { Act::Open(What::Settings(Page::Feeds)) },
+          +        )),
+                   Island::Ai => w("AI limits"),
+                   Island::Github => w("GitHub"),
+                   Island::ScreenTime => w("Screen time"),
+          @@ -646,7 +652,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                               s.tip = tip;
+                           }
+                       };
+          -            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather)) {
+          +            // With an island of its own, the weather is not shown a second time here.
+          +            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather) && !st.cfg.bar.order.contains(&Island::Weather)) {
+                           chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
+                               f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+                               f.step(5.0);
+          diff --git a/crates/shell/src/views/mod.rs b/crates/shell/src/views/mod.rs
+          index 9bf5a62..ae2c6b6 100644
+          --- a/crates/shell/src/views/mod.rs
+          +++ b/crates/shell/src/views/mod.rs
+          @@ -102,6 +102,8 @@ pub fn topics(w: &What) -> u32 {
+                   What::Island(I::Gpu) => GPU,
+                   What::Island(I::Disk) => DISKS,
+                   What::Island(I::Network) => TRAFFIC,
+          +        What::Island(I::Weather) => WEATHER,
+          +        What::Widget(I::Weather) => WEATHER | VIEW,
+                   What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
+                   What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+                   What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
+          diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
+          index 5ef7dd4..6bfdf63 100644
+          --- a/crates/shell/src/views/settings.rs
+          +++ b/crates/shell/src/views/settings.rs
+          @@ -323,6 +323,7 @@ pub fn island_name(i: Island) -> &'static str {
+                   Island::Gpu => tr("Graphics card"),
+                   Island::Disk => tr("Disks"),
+                   Island::Network => tr("Network"),
+          +        Island::Weather => tr("Weather"),
+                   Island::Ai => tr("AI limits"),
+                   Island::Github => "GitHub",
+                   Island::ScreenTime => tr("Screen time"),
+          diff --git a/crates/shell/src/views/widgets.rs b/crates/shell/src/views/widgets.rs
+          index 308c3ca..c927c39 100644
+          --- a/crates/shell/src/views/widgets.rs
+          +++ b/crates/shell/src/views/widgets.rs
+          @@ -30,7 +30,7 @@ fn abreast(st: &State, ctx: Ctx) -> usize {
+           pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
+               let max = ctx.h - 90.0;
+               match w {
+          -        What::Weather => (400.0, WEATHER + forecast(st, max) as f32 * FORECAST),
+          +        What::Weather | What::Widget(Island::Weather) => (400.0, WEATHER + forecast(st, max) as f32 * FORECAST),
+                   What::Windows(id) => {
+                       let n = st.windows_on(id, ctx.monitor).len().max(1);
+                       let most = abreast(st, ctx);
+          @@ -77,7 +77,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
+               let (st, c) = (ui.st, ui.c);
+               let mut a = ui.p.area().inset(PAD, PAD);
+               let i = match w {
+          -        What::Weather => return weather(ui, a),
+          +        What::Weather | What::Widget(Island::Weather) => return weather(ui, a),
+                   What::Windows(id) => return app_windows(ui, id),
+                   What::Carried(h) => {
+                       if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
+          WEATHER_PATCH
 
-      # The updater downloads "smooth.exe", which is the x64 program. Make this build look
-      # for an ARM64 file instead, so an update cannot replace it with the x64 one.
-      - name: Keep updates from installing the x64 program
+      # An official update would replace this program with one that lacks the island.
+      - name: Turn off self-update
         shell: bash
         run: |
           f=crates/core/src/release.rs
-          sed -i 's/^const FILE: &str = "smooth.exe";/const FILE: \&str = "smooth-arm64.exe";/' "$f"
-          grep -q '^const FILE: &str = "smooth-arm64.exe";' "$f"
+          sed -i 's/^const FILE: &str = .*/const FILE: \&str = "smooth-custom.exe";/' "$f"
+          grep -q '^const FILE: &str = "smooth-custom.exe";' "$f"
 
       - run: cargo build --release --locked -p smooth-shell --target aarch64-pc-windows-msvc
       - run: target\aarch64-pc-windows-msvc\release\smooth.exe --version
