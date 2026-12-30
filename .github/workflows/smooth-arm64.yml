@@ -57,7 +57,7 @@ jobs:
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..2bb94ab 100644
+          index ee579e0..3f7bba8 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -200,6 +200,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
@@ -90,6 +90,22 @@ jobs:
                            chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
                                f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                                f.step(5.0);
+          @@ -757,6 +764,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+               };
+               f.gap(before);
+               match i {
+          +        Island::Weather => match &st.weather {
+          +            Some(w) => {
+          +                f.add(18.0, |ui, r| ui.center(sky_glyph(w.sky, w.day), r, 14.0, 400, c.text));
+          +                f.step(6.0);
+          +                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+          +            }
+          +            // No forecast yet: the name, so that the island can be seen and clicked.
+          +            None => f.text(tr("Weather"), 12.5, 400, c.dim),
+          +        },
+                   Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
+                   Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
+                   Island::Gpu => match gpu(st) {
           diff --git a/crates/shell/src/views/mod.rs b/crates/shell/src/views/mod.rs
           index 9bf5a62..ae2c6b6 100644
           --- a/crates/shell/src/views/mod.rs
