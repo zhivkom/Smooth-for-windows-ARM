@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-11-arm
+    runs-on: windows-latest
     steps:
       # The author's code at the exact version this change was made for.
       - uses: actions/checkout@v4
