@@ -207,10 +207,20 @@ jobs:
                    Ok(())
                }
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..4322f1c 100644
+          index 7a0c139..00fc419 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
-          @@ -99,6 +99,18 @@ choice!(
+          @@ -53,7 +53,8 @@ choice!(
+           );
+           choice!(
+               /// Whether the bar lies on one strip of glass from side to side: never, while a window fills the screen, or always.
+          -    Backing { Off, Filled, Always }
+          +    /// `Dock`: the islands come together in the middle on one pill of glass.
+          +    Backing { Off, Filled, Always, Dock }
+           );
+           choice!(
+               /// Where Alt+Tab opens.
+          @@ -99,6 +100,18 @@ choice!(
                /// What the island of the graphics card tells.
                GpuShows { Load, Memory, Temperature }
            );
@@ -229,7 +239,7 @@ jobs:
            choice!(
                /// How much the meters say: all, a ring with one number, or only the number.
                Meters { Full, Compact, Number }
-          @@ -132,7 +144,7 @@ choice!(
+          @@ -132,7 +145,7 @@ choice!(
                /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
                DateShows { Day, Windows, Full, Off }
            );
@@ -238,7 +248,7 @@ jobs:
            choice!(
                /// The thin line around the glass.
                Border { Normal, Clear, Off }
-          @@ -174,7 +186,7 @@ choice!(
+          @@ -174,7 +187,7 @@ choice!(
                /// What the Start button looks like. `Picture`: the one chosen for it under `icons`.
                StartButton { Smooth, Squares, Picture, Hidden }
            );
@@ -247,7 +257,7 @@ jobs:
            choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant, Startpage, Ecosia, Kagi, Own });
            
            impl Engine {
-          @@ -220,6 +232,7 @@ pub enum Island {
+          @@ -220,6 +233,7 @@ pub enum Island {
                Gpu,
                Disk,
                Network,
@@ -255,7 +265,7 @@ jobs:
                Ai,
                Github,
                ScreenTime,
-          @@ -239,6 +252,7 @@ impl Island {
+          @@ -239,6 +253,7 @@ impl Island {
                    Island::Gpu,
                    Island::Disk,
                    Island::Network,
@@ -263,7 +273,7 @@ jobs:
                    Island::Ai,
                    Island::Github,
                    Island::ScreenTime,
-          @@ -498,6 +512,9 @@ pub struct Bar {
+          @@ -498,6 +513,9 @@ pub struct Bar {
                pub backing: Backing,
                /// App icon size in device-independent pixels.
                pub icon_size: f32,
@@ -273,7 +283,7 @@ jobs:
                pub magnify: bool,
                /// How many times its size an icon has under the pointer.
                pub growth: f32,
-          @@ -524,6 +541,37 @@ pub struct Bar {
+          @@ -524,6 +542,37 @@ pub struct Bar {
                /// Show a window whole while pointing at its preview.
                pub peek: bool,
                pub meters: Meters,
@@ -311,7 +321,7 @@ jobs:
                pub disk: DiskShows,
                /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
                pub drive: String,
-          @@ -639,6 +687,49 @@ impl Bar {
+          @@ -639,6 +688,49 @@ impl Bar {
                pub fn islands(&self) -> impl Iterator<Item = Island> + '_ {
                    Self::ZONES.into_iter().flat_map(|z| self.row(z).iter().copied())
                }
@@ -361,7 +371,7 @@ jobs:
                /// Which row an island is in, if it is on the bar at all.
                pub fn zone(&self, i: Island) -> Option<Zone> {
                    Self::ZONES.into_iter().find(|z| self.row(*z).contains(&i))
-          @@ -767,6 +858,8 @@ impl Bar {
+          @@ -767,6 +859,8 @@ impl Bar {
                    self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
                    self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
                    self.recent = self.recent.min(Bar::RECENT_MAX);
@@ -370,7 +380,7 @@ jobs:
                    self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
                }
            }
-          @@ -823,6 +916,10 @@ impl Profile {
+          @@ -823,6 +917,10 @@ impl Profile {
            
            impl Bar {
                pub const DISTANCE_MAX: f32 = 24.0;
@@ -381,7 +391,7 @@ jobs:
                pub const ICON_SIZE_MIN: f32 = 16.0;
                pub const ICON_SIZE_MAX: f32 = 32.0;
                pub const GROWTH_MIN: f32 = 1.1;
-          @@ -881,9 +978,27 @@ impl Status {
+          @@ -881,9 +979,27 @@ impl Status {
                }
            }
            
@@ -409,7 +419,7 @@ jobs:
                pub at_rest: AtRest,
                /// For `AtRest::Words`. Empty: the greeting.
                pub words: String,
-          @@ -1147,6 +1262,8 @@ impl Default for Bar {
+          @@ -1147,6 +1263,8 @@ impl Default for Bar {
                        distance: 8.0,
                        backing: Backing::Off,
                        icon_size: 26.0,
@@ -418,7 +428,7 @@ jobs:
                        magnify: true,
                        growth: 1.4,
                        hop: true,
-          @@ -1164,6 +1281,22 @@ impl Default for Bar {
+          @@ -1164,6 +1282,22 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -441,7 +451,7 @@ jobs:
                        disk: DiskShows::Free,
                        drive: String::new(),
                        adapter: String::new(),
-          @@ -1214,9 +1347,13 @@ impl Default for Status {
+          @@ -1214,9 +1348,13 @@ impl Default for Status {
                    }
                }
            }
@@ -456,7 +466,7 @@ jobs:
                }
            }
            impl Default for Home {
-          @@ -1404,6 +1541,12 @@ impl Config {
+          @@ -1404,6 +1542,12 @@ impl Config {
                    self.home.notifications || self.alerts.in_pill || self.alerts.codes
                }
                pub fn repair(&mut self) {
@@ -714,7 +724,7 @@ jobs:
                    assert_eq!(active_levels(false, false, live), None);
                    assert_eq!(active_levels(true, false, live), None);
           diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
-          index 8cf3f29..69aca8f 100644
+          index 8cf3f29..221fd76 100644
           --- a/crates/shell/src/input.rs
           +++ b/crates/shell/src/input.rs
           @@ -12,7 +12,7 @@ use crate::uia::Ask;
@@ -722,7 +732,7 @@ jobs:
            use crate::win::{self, Button, Ev, Touch};
            use smooth_compose::reading::starts_rtl;
           -use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
-          +use smooth_core::config::{Bar, General, Island, PillCfg, Scrolling, TrayDrop, Wheel};
+          +use smooth_core::config::{Backing, Bar, General, Island, PillCfg, Scrolling, TrayDrop, Wheel};
            use smooth_core::edit::{Move, TextBox};
            use smooth_core::finger::{self, Finger, Lift, Step, Under};
            use smooth_core::i18n::{plural, tr};
@@ -768,7 +778,33 @@ jobs:
                    let outside = self.st.start_folder.is_some() && !s.rect.contains(x, y) && screen.hit(&self.st, x, y).is_some_and(|(slot, _)| screen.surface(slot).is_some_and(|s| s.what == What::Start));
                    let Some(d) = &mut self.st.pin_drag else { return };
                    let old = (d.gap, d.target);
-          @@ -1094,7 +1107,7 @@ impl App {
+          @@ -1077,6 +1090,25 @@ impl App {
+                       _ => Item { kind: i, w: s.edge.turn((r.w, r.h)).0 },
+                   };
+                   let Some(held) = s.island(i).map(|r| item(i, r)) else { return };
+          +        // All of a dock is one group. The island goes between two others and into the row of its neighbour.
+          +        if bar.backing == Backing::Dock && !bar.is_minimized() {
+          +            let order: Vec<_> = bar.islands().filter_map(|k| s.bar.iter().find(|b| b.0 == k).map(|b| item(k, b.1.rect))).collect();
+          +            let Some(now) = order.iter().position(|k| k.kind == i) else { return };
+          +            let others: Vec<_> = order.into_iter().filter(|k| k.kind != i).collect();
+          +            let whole = s.edge.turn((s.ctx.w, s.ctx.h)).0;
+          +            let x = if crate::layout::mirrored(&self.st) { whole - x } else { x };
+          +            let n = match drop_at([&[], &others, &[]], held, x, (1, now), whole, GAP, bar.distance) {
+          +                (0, _) => 0,
+          +                (1, n) => n,
+          +                _ => others.len(),
+          +            };
+          +            if n != now {
+          +                let after = n.checked_sub(1).map(|k| others[k].kind);
+          +                let zone = after.or(others.first().map(|k| k.kind)).and_then(|k| bar.zone(k)).unwrap_or_default();
+          +                self.set(|c| c.bar.move_to(i, zone, after));
+          +            }
+          +            return;
+          +        }
+                   // What has found no room on this screen keeps its place next to the others.
+                   let rows = Bar::ZONES.map(|z| s.bar.iter().filter(|b| bar.zone(b.0) == Some(z)).map(|b| item(b.0, b.1.rect)).collect::<Vec<_>>());
+                   let Some(now) = rows.iter().enumerate().find_map(|(z, r)| Some((z, r.iter().position(|k| k.kind == i)?))) else { return };
+          @@ -1094,7 +1126,7 @@ impl App {
                fn scroll_to(&mut self, n: usize, slot: Slot, y: f32) {
                    let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
                        let what = s.what.clone();
@@ -777,7 +813,7 @@ jobs:
                    });
                    self.rests();
                }
-          @@ -1302,7 +1315,7 @@ impl App {
+          @@ -1302,7 +1334,7 @@ impl App {
                    if self.composing() {
                        self.cancel_ime();
                    }
@@ -786,7 +822,7 @@ jobs:
                    let sh = self.gfx.shared.clone();
                    let masked = self.st.masked(f);
                    let Some(t) = self.st.drafts.get_mut(&f) else { return };
-          @@ -1758,7 +1771,7 @@ impl App {
+          @@ -1758,7 +1790,7 @@ impl App {
                    if self.st.field.is_some() {
                        if let Some((n, slot)) = self.front() {
                            let s = &self.screens[n];
@@ -795,7 +831,7 @@ jobs:
                                let r = crate::surface::px(r, s.scale);
                                win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                            }
-          @@ -1800,7 +1813,7 @@ impl App {
+          @@ -1800,7 +1832,7 @@ impl App {
                            let from = self.screen(here).and_then(|s| {
                                let bar = s.surface(Slot::Bar(Island::Apps)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
                                let button = bar.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Start)));
@@ -805,9 +841,18 @@ jobs:
                            if let Some(r) = from {
                                self.open_menu(What::Menu(Menu::System), here, r.cx(), r.cy());
           diff --git a/crates/shell/src/layout.rs b/crates/shell/src/layout.rs
-          index ab4c66f..a40024c 100644
+          index ab4c66f..f5dc2b0 100644
           --- a/crates/shell/src/layout.rs
           +++ b/crates/shell/src/layout.rs
+          @@ -3,7 +3,7 @@ use crate::state::{Pill, State, What};
+           use crate::ui::Ctx;
+           use crate::views::bar;
+           use smooth_compose::painter::Shared;
+          -use smooth_core::config::{AtRest, Bar, Corner, Edge, Island, Zone};
+          +use smooth_core::config::{Backing, AtRest, Bar, Corner, Edge, Island, Zone};
+           use smooth_core::layout::{fit_apps, grow, make_room, rows, Item, Placed, Seat};
+           use smooth_core::{rect, Rect};
+           use std::cmp::Ordering;
           @@ -12,7 +12,19 @@ pub const GAP: f32 = 8.0;
            /// How far panels stay from the edges of the screen at least.
            const MARGIN: f32 = 8.0;
@@ -832,13 +877,24 @@ jobs:
            }
            /// How far the islands move towards the edge to lie in the middle of the strip, when that is one piece of glass.
            pub fn sink(st: &State) -> f32 {
-          +    if st.cfg.bar.is_minimized() {
+          +    if st.cfg.bar.is_minimized() || st.cfg.bar.backing == Backing::Dock {
           +        return 0.0;
           +    }
                ((st.cfg.bar.distance - 4.0) / 2.0).round()
            }
            
-          @@ -37,20 +52,32 @@ pub fn mirrored(st: &State) -> bool {
+          @@ -32,25 +47,43 @@ pub fn mirrored(st: &State) -> bool {
+               st.rtl && !st.cfg.bar.edge.upright()
+           }
+           
+          +/// The row an island lies in. All of a dock is one group in the middle.
+          +fn zone_of(st: &State, i: Island) -> Option<Zone> {
+          +    let zone = st.cfg.bar.zone(i);
+          +    if st.cfg.bar.backing == Backing::Dock { zone.map(|_| Zone::Middle) } else { zone }
+          +}
+          +
+           /// Places in units of the interface, on a screen of `w`×`h` such units, in the order one reads, or from top to bottom. Fills
+           /// in `ctx.apps`. `grown`: an island that has turned into a panel of that size; the others make room for it. Beside an
            /// upright bar there is room enough without that.
            pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
                let bar = &st.cfg.bar;
@@ -849,7 +905,7 @@ jobs:
           +        Island::Status if mini => Some(Zone::Right),
           +        Island::Pill if mini => Some(Zone::Middle),
           +        _ if mini => Some(Zone::Left),
-          +        _ => bar.zone(i),
+          +        _ => zone_of(st, i),
           +    };
                let (width, grown) = (edge.turn((ctx.w, ctx.h)).0, grown.filter(|_| !edge.upright()));
           -    let order: Vec<_> = st.islands_on(ctx.monitor).collect();
@@ -874,7 +930,7 @@ jobs:
                    items.retain(|i| i.kind != Island::Pill);
                }
                // The apps take what the others leave.
-          @@ -74,14 +101,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -74,14 +107,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
                    i.w = long(*ctx, Island::Apps);
                }
@@ -892,7 +948,7 @@ jobs:
                        _ => match at(i).cmp(&at(Island::Pill)) {
                            Ordering::Less => 1.0,
                            Ordering::Equal => 0.5,
-          @@ -91,14 +118,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -91,14 +124,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                    placed = grow(&placed, i, s.0, hold, width, GAP, margin);
                }
                let place = |p: Placed<Island>| {
@@ -914,7 +970,7 @@ jobs:
                };
                let mut out: Vec<_> = placed.into_iter().map(place).collect();
                if edge.upright() && !st.pill_away(ctx.monitor) {
-          @@ -132,7 +163,7 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
+          @@ -132,7 +169,7 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
            
            /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the pill taller.
            fn inset(st: &State, monitor: isize) -> f32 {
@@ -923,11 +979,53 @@ jobs:
                st.cfg.bar.distance + pill + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
            }
            /// How tall a panel of an island can be.
+          @@ -166,7 +203,7 @@ pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
+           pub fn alone(st: &State, ctx: Ctx, len: f32) -> f32 {
+               let whole = st.cfg.bar.edge.turn((ctx.w, ctx.h)).0;
+               let far = (whole - st.cfg.bar.distance - len).floor();
+          -    match st.cfg.bar.zone(Island::Pill) {
+          +    match zone_of(st, Island::Pill) {
+                   Some(Zone::Left) => {
+                       if mirrored(st) {
+                           far
+          @@ -186,7 +223,7 @@ pub fn alone(st: &State, ctx: Ctx, len: f32) -> f32 {
+           }
+           /// Keep an open panel where it is although its row has become wider or narrower.
+           pub fn hold(st: &State, ctx: Ctx, places: &mut Vec<(Island, Rect)>, i: Island, x: f32) {
+          -    let zone = |k: Island| st.cfg.bar.zone(k);
+          +    let zone = |k: Island| zone_of(st, k);
+               // From where the row begins, and back again.
+               let from = |x: f32, w: f32| if mirrored(st) { ctx.w - x - w } else { x };
+               let Some(dx) = places.iter().find(|p| p.0 == i).map(|p| from(x, p.1.w) - from(p.1.x, p.1.w)).filter(|dx| *dx != 0.0) else { return };
           diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-          index c4e9e15..19d62ff 100644
+          index c4e9e15..8df22fd 100644
           --- a/crates/shell/src/overlay.rs
           +++ b/crates/shell/src/overlay.rs
-          @@ -371,7 +371,7 @@ impl Overlay {
+          @@ -227,6 +227,12 @@ pub struct Overlay {
+               feeler: SpriteVisual,
+               /// One piece of glass from side to side, under the islands.
+               band: Option<Glass>,
+          +    /// Where the glass of a dock is, in units of the interface, and whether the band was made as one.
+          +    dock: Option<Rect>,
+          +    band_round: bool,
+          +    /// What was asked to be kept free, and what Explorer keeps free at that edge besides.
+          +    asked: i32,
+          +    others: i32,
+               /// A window fills this screen, up to the bar.
+               pub filled: bool,
+               /// The thin line where a hidden bar is, and its colour.
+          @@ -323,6 +329,10 @@ impl Overlay {
+                       _target: target,
+                       feeler,
+                       band: None,
+          +            dock: None,
+          +            band_round: false,
+          +            asked: 0,
+          +            others: 0,
+                       line: None,
+                       filled: false,
+                       bars,
+          @@ -371,7 +381,7 @@ impl Overlay {
                /// Where the icon of an app rests, in pixels of the desktop.
                pub fn icon(&self, id: &str) -> Option<[i16; 4]> {
                    let bar = self.surface(Slot::Bar(Island::Apps)).filter(|_| self.side.shows(Island::Apps))?;
@@ -936,7 +1034,7 @@ jobs:
                    pixels(r, self.scale, (self.m.x, self.m.y))
                }
                /// How strong the shadows are, and how round.
-          @@ -434,7 +434,7 @@ impl Overlay {
+          @@ -434,7 +444,7 @@ impl Overlay {
                    self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
                    self.feel(st)?;
                    let mut done = Ok(());
@@ -945,25 +1043,44 @@ jobs:
                    for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
                        // As in `refresh`, one that fails does not keep the others from it.
                        done = done.and(s.redo(&cx, &self.style));
-          @@ -455,7 +455,7 @@ impl Overlay {
+          @@ -455,8 +465,9 @@ impl Overlay {
                        self.forget_strip();
                        return;
                    }
           -        let deep = (layout::strip(st) * self.scale).round() as i32;
+          -        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, deep);
           +        let deep = (layout::kept(st) * self.scale).round() as i32;
-                   self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, deep);
+          +        self.asked = (deep - self.others).max(0);
+          +        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, self.asked);
                }
                /// Reserve the strip again if Explorer dropped it from this screen's work area. As a new one, since the old one may still
-          @@ -465,7 +465,7 @@ impl Overlay {
+               /// be on Explorer's list without counting.
+          @@ -465,16 +476,30 @@ impl Overlay {
                    if self.strip.is_none() || !smooth_platform::taskbar::calm(Duration::from_secs(1)) {
                        return;
                    }
           -        let deep = (layout::strip(st) * self.scale).round() as i32;
           +        let deep = (layout::kept(st) * self.scale).round() as i32;
                    let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
-                   if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, deep)) {
+          -        if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, deep)) {
+          +        // The hidden taskbar of Windows may still keep room of its own, such as the collapsed one of a tablet. With ours on
+          +        // top of that, maximised windows would end short of the bar.
+          +        if self.edge == Edge::Bottom && smooth_platform::taskbar::hidden() {
+          +            let others = self.m.y + self.m.h - work.3 - self.asked;
+          +            self.others = if others > 1 && others as f32 <= 64.0 * self.m.scale { others } else { 0 };
+          +            let want = (deep - self.others).max(0);
+          +            if want != self.asked {
+          +                self.asked = want;
+          +                if let Some(s) = &self.strip {
+          +                    s.set(&self.m, self.edge, want);
+          +                }
+          +                return;
+          +            }
+          +        }
+          +        if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, self.asked)) {
                        self.strip = None;
-          @@ -474,7 +474,7 @@ impl Overlay {
+                       self.reserve(st, true);
+                   }
                }
                /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
                pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
@@ -972,7 +1089,7 @@ jobs:
                    (r.left, r.top, r.right, r.bottom)
                }
                pub fn forget_strip(&mut self) {
-          @@ -485,6 +485,7 @@ impl Overlay {
+          @@ -485,18 +510,37 @@ impl Overlay {
                /// The bar is one piece now. What is full screen has nothing of the kind next to it.
                fn whole(&self, st: &State) -> bool {
                    let wanted = match st.cfg.bar.backing {
@@ -980,7 +1097,84 @@ jobs:
                        Backing::Off => false,
                        Backing::Filled => self.filled,
                        Backing::Always => !self.kept_off,
-          @@ -624,7 +625,7 @@ impl Overlay {
+          +            Backing::Dock => !self.kept_off && self.dock.is_some(),
+                   };
+                   wanted && self.side == Side::Here
+               }
+               /// All that is kept free for the bar, in pixels: exactly as deep as `reserve` has it, or a line of the desktop would show.
+               /// `over`: so much larger on all sides but the one towards the windows.
+               fn band_place(&self, st: &State, over: f32) -> Rect {
+          +        if let Some(r) = self.dock.filter(|_| Self::docked(st)) {
+          +            return px(r, self.scale);
+          +        }
+                   let (all, deep) = (self.whole_screen(), (layout::strip(st) * self.scale).round());
+                   self.edge.place(all, Seat { at: -over, len: self.edge.turn(all).0 + 2.0 * over, off: -over, deep: deep + over })
+               }
+          +    fn docked(st: &State) -> bool {
+          +        st.cfg.bar.backing == Backing::Dock && !st.cfg.bar.is_minimized()
+          +    }
+          +    /// The pill of glass around all the islands. As high as a bar, whatever has grown out of one of them.
+          +    fn dock_place(&self, st: &State, places: &[(Island, Rect)]) -> Option<Rect> {
+          +        if !Self::docked(st) {
+          +            return None;
+          +        }
+          +        let (edge, screen) = (self.edge, (self.ctx.w, self.ctx.h));
+          +        let (from, to) = places.iter().map(|p| edge.seat(screen, p.1)).fold((f32::MAX, f32::MIN), |(a, z), s| (a.min(s.at), z.max(s.end())));
+          +        // A little room around them, but never past the edge of the screen.
+          +        let by = st.cfg.bar.distance.min(6.0);
+          +        (to > from).then(|| edge.place(screen, Seat { at: from - by - 2.0, len: to - from + 2.0 * by + 4.0, off: st.cfg.bar.distance - by, deep: views::bar::PILL_H + 2.0 * by }))
+          +    }
+               /// Is this point, in units of the interface, on the bar while that is one piece? There may be no island there.
+               pub fn on_band(&self, st: &State, x: f32, y: f32) -> bool {
+                   self.whole(st) && self.band_place(st, 0.0).contains(x * self.scale, y * self.scale)
+          @@ -518,16 +562,35 @@ impl Overlay {
+               /// One strip of glass with everything on it, or a piece for each island.
+               fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
+                   let (whole, time) = (self.whole(st), motion.popover());
+          +        let round = Self::docked(st);
+          +        // A strip and a dock are made differently.
+          +        if round != self.band_round {
+          +            if let Some(b) = self.band.take() {
+          +                self.bars.Children()?.Remove(&b.root)?;
+          +            }
+          +            self.band_round = round;
+          +        }
+                   if whole && self.band.is_none() {
+                       let b = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
+                       b.style(&self.style, &st.pal)?;
+          -            b.flat()?;
+          +            if !round {
+          +                b.flat()?;
+          +            }
+                       self.bars.Children()?.InsertAtBottom(&b.root)?;
+                       self.band = Some(b);
+                   }
+                   if let Some(b) = &self.band {
+          -            // Past the edges of the screen, so that its rim only shows towards the windows.
+          -            b.move_to(Shape { rect: self.band_place(st, 4.0), radius: 0.0 }, None)?;
+          +            if round {
+          +                // It goes along as the islands come and go.
+          +                if self.dock.is_some() {
+          +                    let r = self.band_place(st, 0.0);
+          +                    let radius = r.w.min(r.h) / 2.0 * (st.cfg.look.corners / 100.0).min(1.0);
+          +                    b.move_to(Shape { rect: r, radius }, motion.follow().filter(|_| b.visible()))?;
+          +                }
+          +            } else {
+          +                // Past the edges of the screen, so that its rim only shows towards the windows.
+          +                b.move_to(Shape { rect: self.band_place(st, 4.0), radius: 0.0 }, None)?;
+          +            }
+                       match (whole, b.visible()) {
+                           (true, false) => b.fade_in(time)?,
+                           (false, true) => b.fade_out(time)?,
+          @@ -607,6 +670,7 @@ impl Overlay {
+                       }
+                   }
+                   self.depth = layout::strip(st);
+          +        self.dock = self.dock_place(st, &places);
+                   if self.whole(st) {
+                       let (x, y) = edge.inward(-layout::sink(st));
+                       for (_, r) in places.iter_mut().filter(|p| edge.upright() || p.1.h <= views::bar::PILL_H) {
+          @@ -624,7 +688,7 @@ impl Overlay {
                        Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
                    };
                    let source_was = panel.as_ref().and_then(|p| source(&p.what, &self.bar));
@@ -989,7 +1183,7 @@ jobs:
                    let size = (self.m.w as f32, self.m.h as f32);
                    let first = self.bar.is_empty();
                    let unseen = std::mem::take(&mut self.unseen);
-          @@ -665,7 +666,7 @@ impl Overlay {
+          @@ -665,7 +729,7 @@ impl Overlay {
                                        }
                                    }
                                    if *i == Island::Apps {
@@ -998,7 +1192,7 @@ jobs:
                                    }
                                    painted
                                };
-          @@ -722,7 +723,7 @@ impl Overlay {
+          @@ -722,7 +786,7 @@ impl Overlay {
                    if first {
                        self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
                    }
@@ -1007,7 +1201,7 @@ jobs:
            
                    // What floats: at most one popover, one sheet, one menu, one tooltip.
                    let floating =
-          @@ -849,7 +850,7 @@ impl Overlay {
+          @@ -849,7 +913,7 @@ impl Overlay {
                    let (r, by) = layout::aside(self.ctx, (s.rect.w, s.rect.h), by);
                    if r != s.rect {
                        let what = s.what.clone();
@@ -1016,7 +1210,7 @@ jobs:
                        let _ = s.update(&cx, &what, r, 0, None);
                        self.mask(st);
                    }
-          @@ -877,7 +878,7 @@ impl Overlay {
+          @@ -877,7 +941,7 @@ impl Overlay {
                    if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
                        return Ok(());
                    }
@@ -1025,7 +1219,7 @@ jobs:
                    let size = (self.m.w as f32, self.m.h as f32);
                    let card = cargo.and_then(|c| Some((What::Carried(c.win), self.carried(c)?)));
                    match (self.cargo.as_mut(), &card) {
-          @@ -996,7 +997,7 @@ impl Overlay {
+          @@ -996,7 +1060,7 @@ impl Overlay {
                }
                fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
                    let k = self.scale;
@@ -1034,7 +1228,7 @@ jobs:
                }
            
                /// How thick the part of a hidden bar is that waits for the pointer.
-          @@ -1030,7 +1031,7 @@ impl Overlay {
+          @@ -1030,7 +1094,7 @@ impl Overlay {
                    }
                    for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.note, &self.menu].into_iter().flatten()) {
                        let r = px(s.rect, k);
@@ -1043,7 +1237,7 @@ jobs:
                    }
                    if v != self.region {
                        let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
-          @@ -1095,7 +1096,7 @@ impl Overlay {
+          @@ -1095,7 +1159,7 @@ impl Overlay {
                }
                /// Do something to a surface that may paint.
                pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
@@ -1052,7 +1246,7 @@ jobs:
                    let surface = match s {
                        Slot::Menu => self.menu.as_mut(),
                        Slot::Note => self.note.as_mut(),
-          @@ -1103,6 +1104,7 @@ impl Overlay {
+          @@ -1103,6 +1167,7 @@ impl Overlay {
                        Slot::Pop => self.pop.as_mut(),
                        Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
                    }?;
@@ -1060,7 +1254,7 @@ jobs:
                    Some(f(&cx, surface))
                }
                /// Where a tray icon goes that is let go at this point. `pinned`: it was taken from the bar.
-          @@ -1110,7 +1112,7 @@ impl Overlay {
+          @@ -1110,7 +1175,7 @@ impl Overlay {
                    // Open panels are not the bar, even where they lie on it.
                    let panels = [&self.menu, &self.sheet, &self.pop].into_iter().flatten().chain(self.bar.iter().map(|b| &b.1).filter(|s| !matches!(s.what, What::Island(_))));
                    if let Some(s) = panels.into_iter().find(|s| s.rect.contains(x, y)) {
@@ -1069,7 +1263,7 @@ jobs:
                        return over.and_then(|p| p.drag.clone()).map_or(TrayDrop::Keep, TrayDrop::Among);
                    }
                    let islands = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
-          @@ -1126,7 +1128,7 @@ impl Overlay {
+          @@ -1126,7 +1191,7 @@ impl Overlay {
                    let Some(tray) = self.surface(Slot::Bar(Island::Tray)).filter(|s| s.rect.inset(-14.0, -14.0).contains(x, y)) else { return TrayDrop::Keep };
                    // The gap for the one on the pointer does not count.
                    let along = |p: (f32, f32)| self.edge.turn(p).0 * if layout::mirrored(st) { -1.0 } else { 1.0 };
@@ -1078,7 +1272,7 @@ jobs:
                    TrayDrop::Pin(centres.filter(|p| p.1 > along((x, y))).map(|p| p.0.clone()).next())
                }
                /// What is at a point, from the top layer down.
-          @@ -1147,7 +1149,7 @@ impl Overlay {
+          @@ -1147,7 +1212,7 @@ impl Overlay {
                            let inside = if self.edge.upright() { deep.min(views::bar::PILL_H) } else { deep } / 2.0;
                            let at = if (0.0..len).contains(&at) { at } else { at.clamp(inside, (len - inside).max(inside)) };
                            let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
@@ -1087,7 +1281,7 @@ jobs:
                        };
                        let (lx, ly) = f.local(x, y).or_else(below)?;
                        Some((s, f.page.hit(lx, ly)))
-          @@ -1155,12 +1157,13 @@ impl Overlay {
+          @@ -1155,12 +1220,13 @@ impl Overlay {
                }
                pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
                    let f = self.surface(s)?;
@@ -1103,7 +1297,7 @@ jobs:
                }
                pub fn island(&self, i: Island) -> Option<Rect> {
                    self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
-          @@ -1189,7 +1192,7 @@ impl Overlay {
+          @@ -1189,7 +1255,7 @@ impl Overlay {
                    let _ = self.lens.follow(self.edge.turn((x - r.x, y - r.y)).0 * self.scale);
                }
            
@@ -1112,7 +1306,7 @@ jobs:
                    for (_, s) in &self.bar {
                        s.page.levels(v, time);
                    }
-          @@ -1208,7 +1211,7 @@ impl Overlay {
+          @@ -1208,7 +1274,7 @@ impl Overlay {
                /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
                /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
                fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
@@ -1121,7 +1315,7 @@ jobs:
                    let x = from.unwrap_or(self.edge.turn((self.ctx.w, self.ctx.h)).0 / 2.0);
                    // The pill alone comes out from below itself.
                    let far = |s: Seat| if self.alone { 0.0 } else { (s.at - x).max(x - s.end()).max(0.0) };
-          @@ -1224,7 +1227,7 @@ impl Overlay {
+          @@ -1224,7 +1290,7 @@ impl Overlay {
                        let _ = if on {
                            let after = motion.wave(f - first);
                            if i == Island::Apps {
@@ -2376,7 +2570,7 @@ jobs:
                    What::Island(i) => bar::size(st, sh, ctx, *i),
                    What::Home => home::size(st, ctx),
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..ac68b69 100644
+          index 5ef7dd4..86e9c19 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
@@ -2489,9 +2683,12 @@ jobs:
            fn bar(l: &mut List) {
                let st = l.ui.st;
                let cfg = &st.cfg;
-          @@ -700,6 +752,28 @@ fn bar(l: &mut List) {
+          @@ -698,8 +750,30 @@ fn bar(l: &mut List) {
+               l.pick(
+                   tr("Background behind the bar"),
                    tr("One strip of glass from side to side"),
-                   picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
+          -        picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
+          +        picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always, tr("Dock") => Backing::Dock),
                );
           +    l.section(tr("Status and clock on the full bar"));
           +    let (status, clock) = (cfg.bar.status_size, cfg.bar.clock_size);
