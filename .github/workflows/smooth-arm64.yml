@@ -19,15 +19,43 @@ jobs:
 
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-pc-windows-msvc
 
+      # Microsoft's 3D Fluent Emoji, MIT licence, at a fixed version.
+      - name: Fetch the weather pictures
+        shell: bash
+        run: |
+          base=https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
+          mkdir -p crates/shell/res/weather
+          get() { curl -fsS --retry 3 -o "crates/shell/res/weather/$1.png" "$base/assets/$2"; }
+          get sun "Sun/3D/sun_3d.png"
+          get moon "Crescent%20moon/3D/crescent_moon_3d.png"
+          get partly "Sun%20behind%20cloud/3D/sun_behind_cloud_3d.png"
+          get cloud "Cloud/3D/cloud_3d.png"
+          get fog "Fog/3D/fog_3d.png"
+          get rain "Cloud%20with%20rain/3D/cloud_with_rain_3d.png"
+          get snow "Cloud%20with%20snow/3D/cloud_with_snow_3d.png"
+          get storm "Cloud%20with%20lightning%20and%20rain/3D/cloud_with_lightning_and_rain_3d.png"
+          curl -fsS --retry 3 -o FLUENT-EMOJI-LICENSE.txt "$base/LICENSE"
+
       - name: Add the separate weather island
         shell: bash
         run: |
           git apply --verbose <<'WEATHER_PATCH'
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..f341e5a 100644
+          index 7a0c139..dd6e6b5 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
-          @@ -220,6 +220,7 @@ pub enum Island {
+          @@ -99,6 +99,10 @@ choice!(
+               /// What the island of the graphics card tells.
+               GpuShows { Load, Memory, Temperature }
+           );
+          +choice!(
+          +    /// How large the weather island draws.
+          +    WeatherSize { Medium, Small, Large }
+          +);
+           choice!(
+               /// How much the meters say: all, a ring with one number, or only the number.
+               Meters { Full, Compact, Number }
+          @@ -220,6 +224,7 @@ pub enum Island {
                Gpu,
                Disk,
                Network,
@@ -35,7 +63,7 @@ jobs:
                Ai,
                Github,
                ScreenTime,
-          @@ -239,6 +240,7 @@ impl Island {
+          @@ -239,6 +244,7 @@ impl Island {
                    Island::Gpu,
                    Island::Disk,
                    Island::Network,
@@ -43,6 +71,25 @@ jobs:
                    Island::Ai,
                    Island::Github,
                    Island::ScreenTime,
+          @@ -524,6 +530,9 @@ pub struct Bar {
+               /// Show a window whole while pointing at its preview.
+               pub peek: bool,
+               pub meters: Meters,
+          +    /// The weather island also says what the sky is like.
+          +    pub weather_text: bool,
+          +    pub weather_size: WeatherSize,
+               pub disk: DiskShows,
+               /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
+               pub drive: String,
+          @@ -1164,6 +1173,8 @@ impl Default for Bar {
+                       previews: Previews::Always,
+                       peek: false,
+                       meters: Meters::Full,
+          +            weather_text: false,
+          +            weather_size: WeatherSize::Medium,
+                       disk: DiskShows::Free,
+                       drive: String::new(),
+                       adapter: String::new(),
           diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
           index e4a0142..e6f1d5e 100644
           --- a/crates/shell/src/app.rs
@@ -57,9 +104,24 @@ jobs:
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..3f7bba8 100644
+          index ee579e0..839da7d 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
+          @@ -1,12 +1,12 @@
+           //! The bar: the islands and the pill at rest.
+           use crate::state::*;
+           use crate::ui::*;
+          -use smooth_compose::painter::Shared;
+          +use smooth_compose::painter::{Bitmap, Shared};
+           use smooth_compose::Align;
+           use smooth_core::agents::{Maker, Phase};
+           use smooth_core::bluetooth::{rings, DeviceKind};
+           use smooth_core::color::{Color, Palette};
+          -use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
+          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize};
+           use smooth_core::date::{countdown, minutes, Date};
+           use smooth_core::feeds::Sky;
+           use smooth_core::i18n::{comma, pair, plural, span, tr};
           @@ -200,6 +200,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
@@ -80,7 +142,61 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -646,7 +652,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -360,17 +366,43 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+               ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
+           }
+           
+          -pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
+          -    match s {
+          -        Sky::Clear if day => "☀️",
+          -        Sky::Clear => "🌙",
+          -        Sky::Partly if day => "⛅",
+          -        Sky::Partly | Sky::Cloudy => "☁️",
+          -        Sky::Fog => "🌫️",
+          -        Sky::Rain => "🌧️",
+          -        Sky::Snow => "🌨️",
+          -        Sky::Storm => "⛈️",
+          +/// Microsoft's Fluent Emoji (MIT licence), built into the program.
+          +pub fn sky_picture(s: Sky, day: bool) -> Option<std::rc::Rc<Bitmap>> {
+          +    macro_rules! file {
+          +        ($n:literal) => {
+          +            ($n, &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/weather/", $n, ".png"))[..])
+          +        };
+          +    }
+          +    let (name, bytes) = match s {
+          +        Sky::Clear if day => file!("sun"),
+          +        Sky::Clear => file!("moon"),
+          +        Sky::Partly if day => file!("partly"),
+          +        Sky::Partly | Sky::Cloudy => file!("cloud"),
+          +        Sky::Fog => file!("fog"),
+          +        Sky::Rain => file!("rain"),
+          +        Sky::Snow => file!("snow"),
+          +        Sky::Storm => file!("storm"),
+          +    };
+          +    thread_local! {
+          +        static SEEN: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<Bitmap>>> = Default::default();
+               }
+          +    SEEN.with(|seen| {
+          +        if let Some(b) = seen.borrow().get(name) {
+          +            return Some(b.clone());
+          +        }
+          +        let p = smooth_platform::image::decode(bytes, 128).ok()?;
+          +        let b = Bitmap::new(p.w, p.h, p.bgra);
+          +        seen.borrow_mut().insert(name, b.clone());
+          +        Some(b)
+          +    })
+          +}
+          +/// The picture of the sky in a square of the bar.
+          +fn sky_sign(f: &mut Flow, s: Sky, day: bool, size: f32) {
+          +    f.add(size, |ui, r| {
+          +        if let Some(b) = sky_picture(s, day) {
+          +            ui.p.image_fit(&b, rect(r.cx() - size / 2.0, r.cy() - size / 2.0, size, size), 1.0);
+          +        }
+          +    });
+           }
+           fn in_units(st: &State, t: f32) -> (i32, &'static str) {
+               let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
+          @@ -646,9 +678,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -88,17 +204,30 @@ jobs:
           +            // With an island of its own, the weather is not shown a second time here.
           +            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather) && !st.cfg.bar.order.contains(&Island::Weather)) {
                            chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
-                               f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+          -                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+          +                    sky_sign(f, w.sky, w.day, 20.0);
                                f.step(5.0);
-          @@ -757,6 +764,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                               f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+                           });
+          @@ -757,6 +790,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
           +        Island::Weather => match &st.weather {
           +            Some(w) => {
-          +                f.add(18.0, |ui, r| ui.center(sky_glyph(w.sky, w.day), r, 14.0, 400, c.text));
+          +                let (picture, number, words) = match st.cfg.bar.weather_size {
+          +                    WeatherSize::Small => (18.0, 12.0, 11.5),
+          +                    WeatherSize::Medium => (23.0, 13.5, 12.5),
+          +                    WeatherSize::Large => (30.0, 16.0, 14.0),
+          +                };
+          +                sky_sign(f, w.sky, w.day, picture);
           +                f.step(6.0);
-          +                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+          +                f.text(&degrees(st, w.temp), number, 600, c.text);
+          +                // An upright bar is too narrow for words.
+          +                if st.cfg.bar.weather_text && !f.down {
+          +                    f.gap(8.0);
+          +                    f.text(super::widgets::sky_name(w.sky), words, 400, c.dim);
+          +                }
           +            }
           +            // No forecast yet: the name, so that the island can be seen and clicked.
           +            None => f.text(tr("Weather"), 12.5, 400, c.dim),
@@ -106,6 +235,24 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
+          @@ -1235,7 +1287,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
+                       (AtRest::Weather, Some(w)) => {
+                           f.gap(16.0);
+          -                f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
+          +                sky_sign(f, w.sky, w.day, 20.0);
+                           f.gap(8.0);
+                           f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+                           f.gap(8.0);
+          @@ -1513,7 +1565,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+                   Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
+                       (AtRest::Weather, Some(w)) => {
+                           f.gap(8.0);
+          -                f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
+          +                sky_sign(f, w.sky, w.day, 20.0);
+                           f.gap(1.0);
+                           f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+                           f.gap(9.0);
           diff --git a/crates/shell/src/views/mod.rs b/crates/shell/src/views/mod.rs
           index 9bf5a62..ae2c6b6 100644
           --- a/crates/shell/src/views/mod.rs
@@ -120,7 +267,7 @@ jobs:
                    What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
                    What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..6bfdf63 100644
+          index 5ef7dd4..2ecc419 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -323,6 +323,7 @@ pub fn island_name(i: Island) -> &'static str {
@@ -131,8 +278,19 @@ jobs:
                    Island::Ai => tr("AI limits"),
                    Island::Github => "GitHub",
                    Island::ScreenTime => tr("Screen time"),
+          @@ -760,6 +761,10 @@ fn islands(l: &mut List) {
+                           l.pick(island_name(i), sub, &places)
+                       }
+                   }
+          +        if i == Island::Weather && now.is_some() {
+          +            l.pick(tr("On the weather island"), "", picks!(cfg.bar.weather_text, bar.weather_text; tr("Temperature") => false, tr("With conditions") => true));
+          +            l.pick(tr("Size"), "", picks!(cfg.bar.weather_size, bar.weather_size; tr("Small") => WeatherSize::Small, tr("Medium") => WeatherSize::Medium, tr("Large") => WeatherSize::Large));
+          +        }
+                   if i == Island::Disk && now.is_some() {
+                       l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+                       // Known since the island measures them.
           diff --git a/crates/shell/src/views/widgets.rs b/crates/shell/src/views/widgets.rs
-          index 308c3ca..c927c39 100644
+          index 308c3ca..475d5ea 100644
           --- a/crates/shell/src/views/widgets.rs
           +++ b/crates/shell/src/views/widgets.rs
           @@ -30,7 +30,7 @@ fn abreast(st: &State, ctx: Ctx) -> usize {
@@ -153,6 +311,44 @@ jobs:
                    What::Windows(id) => return app_windows(ui, id),
                    What::Carried(h) => {
                        if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
+          @@ -286,12 +286,18 @@ fn forecast(st: &State, max: f32) -> usize {
+               st.weather.as_ref().map_or(0, |w| w.days.len()).min(((max - WEATHER) / FORECAST) as usize)
+           }
+           
+          +/// The picture of the sky, in the middle of `r`.
+          +fn sky(ui: &mut Ui, s: smooth_core::feeds::Sky, day: bool, r: Rect, size: f32) {
+          +    if let Some(b) = sky_picture(s, day) {
+          +        ui.p.image_fit(&b, rect(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size), 1.0);
+          +    }
+          +}
+           fn weather(ui: &mut Ui, mut a: Rect) {
+               let (st, c) = (ui.st, ui.c);
+               let Some(w) = &st.weather else { return };
+               let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
+               let mut h = a.cut_top(64.0);
+          -    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
+          +    sky(ui, w.sky, w.day, h.cut_left(60.0), 52.0);
+               h.cut_left(8.0);
+               ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
+               ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
+          @@ -331,7 +337,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
+               let chance = |rain: f32| if rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() };
+               for (r, h) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours(st.forecast)) {
+                   ui.center(&st.clock(h.hour as i64 * 60), rect(r.x, r.y, r.w, 16.0), size, 400, c.faint);
+          -        ui.p.text(sky_glyph(h.sky, h.light), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, smooth_compose::Align::Center));
+          +        sky(ui, h.sky, h.light, rect(r.x, r.y + 18.0, r.w, 24.0), 23.0);
+                   ui.center(&degrees(st, h.temp), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
+                   ui.center(&chance(h.rain), rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
+               }
+          @@ -347,7 +353,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
+                   }
+                   ui.spot(row, &name, 9.0, Act::Forecast(n)).role = Role::Radio(n == st.forecast);
+                   ui.text(&name, r.cut_left(106.0), 13.0, 400, c.text);
+          -        ui.p.text(sky_glyph(d.sky, true), r.cut_left(28.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
+          +        sky(ui, d.sky, true, r.cut_left(28.0), 20.0);
+                   ui.right(&chance(d.rain), r.cut_left(36.0), 11.5, 400, c.accent);
+                   ui.right(&degrees(st, d.low), r.cut_left(36.0), 12.5, 400, c.dim);
+                   ui.right(&degrees(st, d.high), r.cut_right(36.0), 12.5, 600, c.text);
           WEATHER_PATCH
 
       # An official update would replace this program with one that lacks the island.
@@ -167,5 +363,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: smooth-arm64
-          path: target/aarch64-pc-windows-msvc/release/smooth.exe
+          path: |
+            target/aarch64-pc-windows-msvc/release/smooth.exe
+            FLUENT-EMOJI-LICENSE.txt
           if-no-files-found: error
