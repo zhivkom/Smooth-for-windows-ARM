@@ -207,7 +207,7 @@ jobs:
                    Ok(())
                }
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..c248e40 100644
+          index 7a0c139..4322f1c 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
           @@ -99,6 +99,18 @@ choice!(
@@ -381,7 +381,7 @@ jobs:
                pub const ICON_SIZE_MIN: f32 = 16.0;
                pub const ICON_SIZE_MAX: f32 = 32.0;
                pub const GROWTH_MIN: f32 = 1.1;
-          @@ -881,9 +978,24 @@ impl Status {
+          @@ -881,9 +978,27 @@ impl Status {
                }
            }
            
@@ -403,10 +403,13 @@ jobs:
            pub struct PillCfg {
           +    pub visualizer: Visualizer,
           +    pub visualizer_place: VisualPlace,
+          +    /// The pill keeps one width, and what is too long for it passes by.
+          +    pub fixed: bool,
+          +    pub width: f32,
                pub at_rest: AtRest,
                /// For `AtRest::Words`. Empty: the greeting.
                pub words: String,
-          @@ -1147,6 +1259,8 @@ impl Default for Bar {
+          @@ -1147,6 +1262,8 @@ impl Default for Bar {
                        distance: 8.0,
                        backing: Backing::Off,
                        icon_size: 26.0,
@@ -415,7 +418,7 @@ jobs:
                        magnify: true,
                        growth: 1.4,
                        hop: true,
-          @@ -1164,6 +1278,22 @@ impl Default for Bar {
+          @@ -1164,6 +1281,22 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -438,22 +441,29 @@ jobs:
                        disk: DiskShows::Free,
                        drive: String::new(),
                        adapter: String::new(),
-          @@ -1216,7 +1346,7 @@ impl Default for Status {
+          @@ -1214,9 +1347,13 @@ impl Default for Status {
+                   }
+               }
            }
+          +impl PillCfg {
+          +    pub const WIDTH_MIN: f32 = 260.0;
+          +    pub const WIDTH_MAX: f32 = 520.0;
+          +}
            impl Default for PillCfg {
                fn default() -> Self {
           -        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
-          +        Self { visualizer: Visualizer::Bars, visualizer_place: VisualPlace::Beside, at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+          +        Self { visualizer: Visualizer::Bars, visualizer_place: VisualPlace::Beside, fixed: false, width: 340.0, at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
                }
            }
            impl Default for Home {
-          @@ -1404,6 +1534,11 @@ impl Config {
+          @@ -1404,6 +1541,12 @@ impl Config {
                    self.home.notifications || self.alerts.in_pill || self.alerts.codes
                }
                pub fn repair(&mut self) {
           +        for z in [&mut self.bar.menu_zoom, &mut self.bar.start_zoom, &mut self.bar.window_zoom] {
           +            *z = if z.is_finite() { z.clamp(60.0, 140.0) } else { 100.0 };
           +        }
+          +        self.pill.width = if self.pill.width.is_finite() { self.pill.width.clamp(PillCfg::WIDTH_MIN, PillCfg::WIDTH_MAX) } else { 340.0 };
           +        self.bar.sizes.retain(|_, z| z.is_finite());
           +        self.bar.sizes.values_mut().for_each(|z| *z = z.clamp(60.0, 140.0));
                    // A language this version does not have, from a newer one or a typo, follows the system.
@@ -704,9 +714,18 @@ jobs:
                    assert_eq!(active_levels(false, false, live), None);
                    assert_eq!(active_levels(true, false, live), None);
           diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
-          index 8cf3f29..0648996 100644
+          index 8cf3f29..69aca8f 100644
           --- a/crates/shell/src/input.rs
           +++ b/crates/shell/src/input.rs
+          @@ -12,7 +12,7 @@ use crate::uia::Ask;
+           use crate::views::topic;
+           use crate::win::{self, Button, Ev, Touch};
+           use smooth_compose::reading::starts_rtl;
+          -use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
+          +use smooth_core::config::{Bar, General, Island, PillCfg, Scrolling, TrayDrop, Wheel};
+           use smooth_core::edit::{Move, TextBox};
+           use smooth_core::finger::{self, Finger, Lift, Step, Under};
+           use smooth_core::i18n::{plural, tr};
           @@ -764,7 +764,7 @@ impl App {
                /// What was pressed gives way and lights up at that point; `None` when it is let go.
                fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
@@ -716,7 +735,7 @@ jobs:
                        match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                            Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                            None => Ok(()),
-          @@ -959,6 +959,17 @@ impl App {
+          @@ -959,6 +959,18 @@ impl App {
                        Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
                        Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
                        Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
@@ -729,12 +748,13 @@ jobs:
           +                c.bar.sizes.insert((*kind).into(), 60.0 + (v * 16.0).round() * 5.0);
           +            }),
           +            Slide::StartZoom => self.set(|c| c.bar.start_zoom = 60.0 + (v * 16.0).round() * 5.0),
+          +            Slide::PillWidth => self.set(|c| c.pill.width = ((PillCfg::WIDTH_MIN + (PillCfg::WIDTH_MAX - PillCfg::WIDTH_MIN) * v) / 10.0).round() * 10.0),
           +            Slide::StatusSize => self.set(|c| c.bar.status_size = (Bar::STATUS_MIN + (Bar::STATUS_MAX - Bar::STATUS_MIN) * v).round()),
           +            Slide::ClockSize => self.set(|c| c.bar.clock_size = ((Bar::CLOCK_MIN + (Bar::CLOCK_MAX - Bar::CLOCK_MIN) * v) * 2.0).round() / 2.0),
                        Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
                    }
                }
-          @@ -984,10 +995,11 @@ impl App {
+          @@ -984,10 +996,11 @@ impl App {
                        return;
                    }
                    let Some(s) = screen.surface(*slot) else { return };
@@ -748,7 +768,7 @@ jobs:
                    let outside = self.st.start_folder.is_some() && !s.rect.contains(x, y) && screen.hit(&self.st, x, y).is_some_and(|(slot, _)| screen.surface(slot).is_some_and(|s| s.what == What::Start));
                    let Some(d) = &mut self.st.pin_drag else { return };
                    let old = (d.gap, d.target);
-          @@ -1094,7 +1106,7 @@ impl App {
+          @@ -1094,7 +1107,7 @@ impl App {
                fn scroll_to(&mut self, n: usize, slot: Slot, y: f32) {
                    let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
                        let what = s.what.clone();
@@ -757,7 +777,7 @@ jobs:
                    });
                    self.rests();
                }
-          @@ -1302,7 +1314,7 @@ impl App {
+          @@ -1302,7 +1315,7 @@ impl App {
                    if self.composing() {
                        self.cancel_ime();
                    }
@@ -766,7 +786,7 @@ jobs:
                    let sh = self.gfx.shared.clone();
                    let masked = self.st.masked(f);
                    let Some(t) = self.st.drafts.get_mut(&f) else { return };
-          @@ -1758,7 +1770,7 @@ impl App {
+          @@ -1758,7 +1771,7 @@ impl App {
                    if self.st.field.is_some() {
                        if let Some((n, slot)) = self.front() {
                            let s = &self.screens[n];
@@ -775,7 +795,7 @@ jobs:
                                let r = crate::surface::px(r, s.scale);
                                win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                            }
-          @@ -1800,7 +1812,7 @@ impl App {
+          @@ -1800,7 +1813,7 @@ impl App {
                            let from = self.screen(here).and_then(|s| {
                                let bar = s.surface(Slot::Bar(Island::Apps)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
                                let button = bar.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Start)));
@@ -1133,7 +1153,7 @@ jobs:
                            let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                            p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
           diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
-          index 3bfa57a..c15b8b9 100644
+          index 3bfa57a..2f55106 100644
           --- a/crates/shell/src/state.rs
           +++ b/crates/shell/src/state.rs
           @@ -133,6 +133,8 @@ pub enum Page {
@@ -1156,19 +1176,20 @@ jobs:
            }
            
            #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-          @@ -197,6 +199,11 @@ pub enum Slide {
+          @@ -197,6 +199,12 @@ pub enum Slide {
                Shadows,
                Corners,
                IconSize,
           +    StatusSize,
           +    ClockSize,
           +    MenuZoom,
+          +    PillWidth,
           +    PanelZoom(&'static str),
           +    StartZoom,
                Growth,
                Recent,
                Distance,
-          @@ -997,7 +1004,21 @@ impl State {
+          @@ -997,7 +1005,21 @@ impl State {
                        return;
                    }
                    let look = &self.cfg.look;
@@ -1191,7 +1212,7 @@ jobs:
                    let line = match look.border {
                        Border::Normal => return,
                        Border::Clear if dark => Color::WHITE.alpha(0.45),
-          @@ -1199,6 +1220,10 @@ impl State {
+          @@ -1199,6 +1221,10 @@ impl State {
                    self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
                }
                pub fn hide_on(&self, monitor: isize) -> Hide {
@@ -1434,7 +1455,7 @@ jobs:
                pub fn tick(&mut self, now: Instant) -> Option<Instant> {
                    let glass = &self.glass;
           diff --git a/crates/shell/src/ui.rs b/crates/shell/src/ui.rs
-          index 03ae10a..9ce1d46 100644
+          index 03ae10a..257195a 100644
           --- a/crates/shell/src/ui.rs
           +++ b/crates/shell/src/ui.rs
           @@ -242,7 +242,8 @@ pub struct Out {
@@ -1447,7 +1468,30 @@ jobs:
                pub thumbs: Vec<(isize, Rect)>,
                /// Text too long for its place: it scrolls by.
                pub marquee: Option<(Rect, String, TextStyle)>,
-          @@ -604,8 +605,9 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
+          @@ -545,7 +546,10 @@ impl<'a, 'p> Ui<'a, 'p> {
+               /// The title of a notification, and the website it comes from. A website writes the title itself, but not its address, so
+               /// a long title never pushes that out.
+               pub fn headline(&self, title: &str, site: Option<&str>, r: Rect, size: f32) {
+          -        let Some(site) = site else { return self.text(title, r, size, 600, self.c.text) };
+          +        self.headline_in(title, site, r, size, 600)
+          +    }
+          +    pub fn headline_in(&self, title: &str, site: Option<&str>, r: Rect, size: f32, weight: u16) {
+          +        let Some(site) = site else { return self.text(title, r, size, weight, self.c.text) };
+                   let wide = |s: &str| self.p.measure(s, 11.5, 400).ceil() + 2.0;
+                   let w = wide(site).min(r.w * 0.5);
+                   let mut site = site.to_string();
+          @@ -553,8 +557,8 @@ impl<'a, 'p> Ui<'a, 'p> {
+                   while wide(&site) > w && !site.contains(' ') && site.chars().count() > 2 {
+                       site = format!("…{}", site.chars().skip(2).collect::<String>());
+                   }
+          -        let t = (self.p.measure(title, size, 600).ceil() + 2.0).min(r.w - w - 8.0);
+          -        self.text(title, rect(r.x, r.y, t, r.h), size, 600, self.c.text);
+          +        let t = (self.p.measure(title, size, weight).ceil() + 2.0).min(r.w - w - 8.0);
+          +        self.text(title, rect(r.x, r.y, t, r.h), size, weight, self.c.text);
+                   self.text(&site, rect(r.x + t + 8.0, r.y + 1.0, w, r.h), 11.5, 400, self.c.dim);
+               }
+               /// Who a notification is from: their picture with the app in the corner, or just the app.
+          @@ -604,8 +608,9 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
                    // Four drops around a point, or four squares; the same in every language.
                    Drawn::Mark | Drawn::Squares => {
                        for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -1473,7 +1517,7 @@ jobs:
                                text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                                secret: field == Some(Field::WifiPassword),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..73041bc 100644
+          index ee579e0..e366559 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -1500,19 +1544,62 @@ jobs:
            pub const SLOT: f32 = 42.0;
            /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
            pub const START: &str = "start:";
-          @@ -48,6 +50,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
+          @@ -40,6 +42,10 @@ struct Flow<'u, 'a, 'p> {
+               x: f32,
+               h: f32,
+               down: bool,
+          +    /// How much too long the words are for a pill of one width.
+          +    cut: f32,
+          +    /// Where what it says begins, after what centres it.
+          +    from: f32,
+           }
+           impl<'a, 'p> Flow<'_, 'a, 'p> {
+               /// An island that runs down is as wide as others are high, so texts have a line each.
+          @@ -48,9 +54,10 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
                    let h = match i {
                        Island::Pill if down => PILL_H,
                        Island::Pill => pill_height(st, ctx.monitor),
           +            _ if st.cfg.bar.is_minimized() => THIN,
                        _ => H,
                    };
-                   Flow { ui, sh, c: st.pal, x: 0.0, h, down }
-          @@ -126,14 +129,101 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+          -        Flow { ui, sh, c: st.pal, x: 0.0, h, down }
+          +        Flow { ui, sh, c: st.pal, x: 0.0, h, down, cut: 0.0, from: 0.0 }
+               }
+               fn size(&self) -> (f32, f32) {
+                   if self.down {
+          @@ -74,6 +81,11 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
+                   }
+                   self.x += w;
+               }
+          +    /// A width for words, less what the pill has no room for.
+          +    fn fit(&mut self, w: f32) -> f32 {
+          +        let cut = std::mem::take(&mut self.cut);
+          +        (w - cut).max(40.0).min(w)
+          +    }
+               fn gap(&mut self, w: f32) {
+                   self.x += w;
+               }
+          @@ -114,26 +126,115 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+           }
+           /// How much of an upright bar the pill keeps, whatever it says and however large it is for that.
+           pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
+          -    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: true };
+          +    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: true, cut: 0.0, from: 0.0 };
+               brief(&mut f, st, st.pill_rest());
+               f.x.ceil()
+           }
+           /// How wide the pill is when it lies, also while it does not.
+           pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+          -    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: false };
+          +    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: false, cut: 0.0, from: 0.0 };
+               pill(&mut f, st, ctx);
+               f.x.ceil()
            }
            pub fn pill_height(st: &State, monitor: isize) -> f32 {
                match st.pill(monitor) {
           +        _ if st.cfg.bar.is_minimized() => THIN,
+          +        // A pill of one size does not grow for a notification either.
+          +        _ if st.cfg.pill.fixed && !st.cfg.bar.edge.upright() => PILL_H,
                    Pill::Toast => 62.0,
                    _ => PILL_H,
                }
@@ -1555,7 +1642,7 @@ jobs:
           +            });
           +        }
           +        let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
-          +        let w = f.wide(&says, 12.5, 600).ceil() + 1.0;
+          +        let w = f.wide(&says, 12.5, 400).ceil() + 1.0;
           +        f.gap(10.0);
           +        f.add(18.0, |ui, r| {
           +            let r = r.center(18.0, 18.0);
@@ -1565,7 +1652,7 @@ jobs:
           +            }
           +        });
           +        f.gap(8.0);
-          +        f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 600, c.text));
+          +        f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 400, c.text));
           +        f.gap(12.0);
           +        return;
           +    }
@@ -1584,14 +1671,14 @@ jobs:
           +        Pill::Hint => (g::BELL, st.hint.as_ref().map_or(String::new(), |h| format!("{} {}", h.what, h.how).trim().to_string())),
           +        _ => (g::BELL, whole(st, Island::Pill, ctx.monitor).map_or(String::new(), |w| w.0)),
           +    };
-          +    let w = f.wide(&says, 12.5, 600).ceil() + 1.0;
+          +    let w = f.wide(&says, 12.5, 400).ceil() + 1.0;
           +    f.gap(10.0);
           +    f.add(18.0, |ui, r| {
           +        let r = r.center(18.0, 18.0);
           +        ui.p.icon(glyph, r, 14.0, c.accent)
           +    });
           +    f.gap(8.0);
-          +    f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 600, c.text));
+          +    f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 400, c.text));
           +    f.gap(12.0);
           +}
           +/// The line in the middle. A click on it brings the whole bar back.
@@ -1611,7 +1698,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +290,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +301,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -1619,7 +1706,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +346,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +357,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -1631,7 +1718,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -348,9 +444,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
+          @@ -348,9 +455,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
            }
            fn gauge(f: &mut Flow, v: f32, glyph: char) {
                let c = f.c;
@@ -1645,7 +1732,7 @@ jobs:
                });
            }
            /// The last `n` loads.
-          @@ -360,17 +457,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +468,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -1704,7 +1791,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,9 +748,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,9 +759,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -1729,7 +1816,7 @@ jobs:
                    Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
                    Island::Pill => return pill(f, st, ctx),
                    Island::Apps => return apps(f, st, ctx),
-          @@ -631,6 +774,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -631,6 +785,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                    Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
                    Island::Status => {
                        f.gap(6.0);
@@ -1741,7 +1828,7 @@ jobs:
                        let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                            let from = f.x;
                            // The clickable area goes under what is drawn, so reserve it first.
-          @@ -646,35 +794,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -646,35 +805,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -1795,7 +1882,7 @@ jobs:
                        if !shown.is_empty() {
                            let words = status(st);
                            chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-          @@ -683,14 +840,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -683,14 +851,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                        f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
                                    }
                                    match (s, &st.battery) {
@@ -1816,7 +1903,7 @@ jobs:
                                            let low = b.percent <= Status::LOW && !b.plugged;
                                            let number = match st.cfg.status.battery_percent {
                                                Percentage::Always => true,
-          @@ -699,7 +856,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -699,7 +867,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                            };
                                            if number {
                                                f.step(3.0);
@@ -1825,7 +1912,7 @@ jobs:
                                            }
                                        }
                                        _ => {}
-          @@ -708,9 +865,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -708,9 +876,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
@@ -1845,7 +1932,7 @@ jobs:
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -723,20 +888,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -723,20 +899,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                return lines(f, if clock { &time } else { "" }, &date);
                            }
                            if !clock {
@@ -1875,7 +1962,7 @@ jobs:
                        });
                        f.gap(6.0);
                        return;
-          @@ -745,6 +912,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -745,6 +923,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                }
                let form = match i.meter() {
                    true if f.down => Meters::Compact,
@@ -1890,7 +1977,7 @@ jobs:
                    true => st.cfg.bar.meters,
                    false => Meters::Full,
                };
-          @@ -757,6 +932,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -757,6 +943,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
@@ -1919,7 +2006,7 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1036,7 +1233,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+          @@ -1036,7 +1244,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                            _ => Drawn::Mark,
                        };
@@ -1935,7 +2022,7 @@ jobs:
                        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
                        s.alt = Act::Open(What::Menu(Menu::System));
                        s.pic = Some(START.into());
-          @@ -1181,6 +1385,17 @@ pub fn shot_place(st: &State) -> Option<Rect> {
+          @@ -1181,12 +1396,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
            const KEY: f32 = 30.0;
            const COVER: f32 = 48.0;
            
@@ -1943,26 +2030,128 @@ jobs:
           +fn under(f: &mut Flow, st: &State, t: &smooth_platform::media::Track, room: Option<f32>) {
           +    let c = f.c;
           +    let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) };
-          +    let w = room.unwrap_or_else(|| (f.wide(&says, 13.0, 600).ceil() + 2.0).clamp(150.0, 260.0));
+          +    let w = match room {
+          +        Some(w) => w,
+          +        None => {
+          +            let w = (f.wide(&says, 12.5, 400).ceil() + 2.0).clamp(150.0, 260.0);
+          +            f.fit(w)
+          +        }
+          +    };
           +    f.add(w, |ui, r| {
-          +        ui.text(&says, rect(r.x, 4.0, r.w, 18.0), 13.0, 600, c.text);
+          +        words_in(ui, st, &says, rect(r.x, 4.0, r.w, 18.0), 12.5, 400, c.text);
           +        ui.out.wave = Some((rect(r.x, 24.0, r.w, 16.0), music_color(st), st.cfg.pill.visualizer, false));
           +    });
           +}
           +
+          +/// Words in the pill. In one of a fixed width, the first that are too long pass by.
+          +fn words_in(ui: &mut Ui, st: &State, text: &str, r: Rect, size: f32, weight: u16, col: Color) {
+          +    let passes = st.cfg.pill.fixed && ui.out.marquee.is_none() && st.moves() && !st.saving() && ui.p.measure(text, size, weight) > r.w;
+          +    if passes {
+          +        ui.out.marquee = Some((r, text.into(), Ui::style(size, weight, col, Align::Left)));
+          +    } else {
+          +        ui.text(text, r, size, weight, col);
+          +    }
+          +}
+          +
            fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
                let c = ui.c;
-               let full = ui.p.measure(&t.title, 13.0, 600);
-          @@ -1235,7 +1450,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          -    let full = ui.p.measure(&t.title, 13.0, 600);
+          +    let full = ui.p.measure(&t.title, 12.5, 400);
+               let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+          -    let style = Ui::style(13.0, 600, c.text, Align::Left);
+          -    if full > r.w && st.cfg.look.marquee && st.moves() && !st.saving() {
+          +    let style = Ui::style(12.5, 400, c.text, Align::Left);
+          +    if full > r.w && (st.cfg.look.marquee || st.cfg.pill.fixed) && st.moves() && !st.saving() {
+                   ui.out.marquee = Some((title, t.title.clone(), style));
+               } else {
+                   ui.p.text(&t.title, title, style);
+          @@ -1210,15 +1452,39 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+                   None => (song[0], song[1].to_string()),
+               };
+               // A long line is written smaller before it is cut short.
+          -    let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
+          +    let size = [12.5, 11.5, 11.0].into_iter().find(|s| ui.p.measure(line, *s, 400) <= r.w).unwrap_or(11.5);
+               let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
+          -    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
+          +    ui.out.verse = Some((high, line.into(), Ui::style(size, 400, ui.c.text, Align::Center)));
+               ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, ui.c.dim);
+           }
+           fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+          +    if !st.cfg.pill.fixed || st.cfg.bar.is_minimized() {
+          +        return free(f, st, ctx);
+          +    }
+          +    let long = |cut: f32| {
+          +        let mut t = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false, cut, from: 0.0 };
+          +        free(&mut t, st, ctx);
+          +        t.x
+          +    };
+          +    let (want, full) = (st.cfg.pill.width, long(0.0));
+          +    let cut = (full - want).max(0.0);
+          +    let side = ((want - if cut > 0.0 { long(cut) } else { full }) / 2.0).max(0.0).floor();
+          +    let from = f.x;
+          +    f.gap(side);
+          +    f.from = f.x;
+          +    f.cut = cut;
+          +    free(f, st, ctx);
+          +    f.cut = 0.0;
+          +    // Not a pixel more or less, whatever was rounded on the way.
+          +    if f.x - from < want {
+          +        f.x = from + want;
+          +    }
+          +}
+          +/// As wide as what it says.
+          +fn free(f: &mut Flow, st: &State, ctx: Ctx) {
+               let now = st.pill(ctx.monitor);
+               let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Keyboard | Pill::Hint) {
+          -        let mut below = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false };
+          +        let mut below = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false, cut: 0.0, from: 0.0 };
+                   says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
+                   below.x.ceil()
+               } else {
+          @@ -1235,20 +1501,21 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
           -                f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
           +                sky_sign(f, w.sky, w.day, sky_size(st).min(36.0));
                            f.gap(8.0);
-                           f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+          -                f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+          +                f.text(&degrees(st, w.temp), 12.5, 400, c.text);
                            f.gap(8.0);
-          @@ -1281,6 +1496,17 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                           f.text(super::widgets::sky_name(w.sky), 12.5, 400, c.dim);
+                           f.gap(18.0);
+                       }
+                       _ => {
+                           let words = resting(st);
+          -                let w = f.sh.measure(&words, 13.5, 600, None).0.ceil() + 1.0;
+          +                let w = f.sh.measure(&words, 12.5, 400, None).0.ceil() + 1.0;
+                           f.gap(18.0);
+                           f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
+                           f.gap(9.0);
+          -                f.add(w.min(WORDS_W), |ui, r| ui.text(&words, r, 13.5, 600, c.text));
+          +                let w = f.fit(w.min(WORDS_W));
+          +                f.add(w, |ui, r| words_in(ui, st, &words, r, 12.5, 400, c.text));
+                           f.gap(20.0);
+                       }
+                   },
+          @@ -1269,18 +1536,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                           _ if waits => plural(n, "agent waits for you", "agents wait for you"),
+                           _ => plural(n, "agent at work", "agents at work"),
+                       };
+          -            let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
+          -            f.add(w.clamp(60.0, 230.0), |ui, r| {
+          +            let w = f.sh.measure(&title, 12.5, 400, None).0.ceil() + 2.0;
+          +            let w = f.fit(w.clamp(60.0, 230.0));
+          +            f.add(w, |ui, r| {
+                           if n > 1 {
+          -                    return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
+          +                    return ui.text(&title, r, 12.5, 400, if waits { c.warn } else { c.text });
+                           }
+          -                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+          +                words_in(ui, st, &title, rect(r.x, 6.0, r.w, 18.0), 12.5, 400, c.text);
+                           ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                       });
+                       f.gap(18.0);
                    }
                    Pill::Media => {
                        let Some(t) = &st.track else { return };
@@ -1980,25 +2169,35 @@ jobs:
                        if st.cfg.pill.progress && t.duration > 0.0 {
                            f.add(0.0, |ui, _| {
                                // Along the straight part of the edge.
-          @@ -1304,11 +1530,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1299,16 +1578,22 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                           }
+                       });
+                       f.gap(10.0);
+          -            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+          +            let w = f.sh.measure(&t.title, 12.5, 400, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+                       let shown = w.clamp(60.0, 210.0);
                        let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
                            if singing(st) {
-                               f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
+          -                    f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
+          +                    let w = f.fit(LYRIC.min(ctx.w * 0.16));
+          +                    f.add(w, |ui, r| sung(ui, st, t, r));
           +                } else if below {
           +                    under(f, st, t, None);
                            } else {
-                               f.add(shown, |ui, r| song(ui, st, t, r));
-                           }
-          -                f.gap(14.0);
-          -                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+          -                    f.add(shown, |ui, r| song(ui, st, t, r));
+          +                    let w = f.fit(shown);
+          +                    f.add(w, |ui, r| song(ui, st, t, r));
+          +                }
           +                if !behind && !below {
           +                    f.gap(14.0);
           +                    f.add(36.0, |ui, r| ui.out.wave = Some((r.center(36.0, 26.0), music_color(st), st.cfg.pill.visualizer, false)));
-          +                }
+                           }
+          -                f.gap(14.0);
+          -                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
                            f.gap(16.0);
                            return;
                        };
-          @@ -1316,7 +1546,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1316,7 +1601,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        let room = keys.width - COVER;
                        let left = room - 3.0 * KEY - 14.0;
                        let step = if left >= 84.0 {
@@ -2011,7 +2210,52 @@ jobs:
                            f.gap(6.0);
                            KEY
                        } else {
-          @@ -1513,7 +1747,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1386,10 +1675,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       f.gap(13.0);
+                       let body = n.body.replace('\n', " · ");
+                       let site = n.source.as_ref().map_or(0.0, |s| (f.sh.measure(s, 11.5, 400, None).0 + 10.0).min(165.0));
+          -            let w = (f.sh.measure(&n.title, 13.5, 600, None).0 + site).max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+          +            let w = (f.sh.measure(&n.title, 12.5, 400, None).0 + site).max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+          +            let w = f.fit(w);
+          +            let top = f.h / 2.0 - 20.0;
+                       f.add(w, |ui, r| {
+          -                ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(r.x, 11.0, r.w, 20.0), 13.5);
+          -                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+          +                ui.headline_in(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(r.x, top, r.w, 20.0), 12.5, 400);
+          +                words_in(ui, st, if body.is_empty() { &n.app } else { &body }, rect(r.x, top + 20.0, r.w, 18.0), 11.5, 400, c.dim);
+                       });
+                       f.gap(8.0);
+                       if let Some(p) = file {
+          @@ -1422,9 +1713,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       });
+                       f.gap(11.0);
+                       let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
+          -            let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
+          +            let w = f.sh.measure(title, 12.5, 400, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
+                       f.add(w, |ui, r| {
+          -                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+          +                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 12.5, 400, c.text);
+                           ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                       });
+                       f.gap(20.0);
+          @@ -1480,12 +1771,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       f.gap(16.0);
+                       f.icon(g::CALENDAR, 15.0, c.accent);
+                       f.gap(10.0);
+          -            let w = f.sh.measure(&title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
+          -            f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));
+          +            let w = f.sh.measure(&title, 12.5, 400, None).0.min(210.0).ceil() + 1.0;
+          +            let w = f.fit(w);
+          +            f.add(w, |ui, r| ui.text(&title, r, 12.5, 400, c.text));
+                       f.gap(8.0);
+                       f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+                       if let Some(link) = st.call(start) {
+          -                let w = f.sh.measure(tr("Join"), 13.0, 600, None).0.ceil() + 24.0;
+          +                let w = f.sh.measure(tr("Join"), 12.5, 400, None).0.ceil() + 24.0;
+                           f.gap(10.0);
+                           f.add(w, |ui, r| {
+                               ui.button(r.center(w, 28.0), None, tr("Join"), Kind::Primary, Act::Join(link.clone()));
+          @@ -1513,7 +1805,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -2020,7 +2264,7 @@ jobs:
                            f.gap(1.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(9.0);
-          @@ -1558,7 +1792,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1558,7 +1850,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                            });
                        }
                        f.gap(6.0);
@@ -2029,6 +2273,40 @@ jobs:
                        f.gap(9.0);
                    }
                    Pill::Timer => {
+          @@ -1629,13 +1921,14 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
+           /// What has changed, in the middle of the pill.
+           fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
+               let c = f.c;
+          -    let w = f.wide(what, 13.5, 600).min(230.0).ceil() + 1.0;
+          +    let w = f.wide(what, 12.5, 400).min(230.0).ceil() + 1.0;
+          +    let w = f.fit(w);
+               let more = if how.is_empty() { 0.0 } else { 9.0 + f.wide(how, 12.5, 400).ceil() };
+               let side = ((wide - 63.0 - w - more) / 2.0).max(0.0);
+               f.gap(16.0 + side);
+               f.icon(glyph, 16.0, c.dim);
+               f.gap(11.0);
+          -    f.add(w, |ui, r| ui.text(what, r, 13.5, 600, c.text));
+          +    f.add(w, |ui, r| ui.text(what, r, 12.5, 400, c.text));
+               if more > 0.0 {
+                   f.gap(8.0);
+                   f.text(how, 12.5, 400, c.dim);
+          @@ -1645,14 +1938,14 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
+           /// A line that shows how much, and the number.
+           fn level(f: &mut Flow, v: f32, wide: f32) {
+               let c = f.c;
+          -    let room = wide - f.x - 29.0 - f.wide("100%", 13.0, 600).ceil();
+          +    let room = wide - (f.x - f.from) - 29.0 - f.wide("100%", 12.5, 400).ceil();
+               f.add(if room < 80.0 { 130.0 } else { room }, |ui, r| {
+                   let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+                   ui.p.fill(b, 3.0, c.track);
+                   ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+               });
+               f.gap(12.0);
+          -    f.sized(&percent(v), "100%", 13.0, 600, c.text);
+          +    f.sized(&percent(v), "100%", 12.5, 400, c.text);
+               f.gap(16.0);
+           }
+           
           diff --git a/crates/shell/src/views/menu.rs b/crates/shell/src/views/menu.rs
           index 957e5c0..12ead53 100644
           --- a/crates/shell/src/views/menu.rs
@@ -2098,7 +2376,7 @@ jobs:
                    What::Island(i) => bar::size(st, sh, ctx, *i),
                    What::Home => home::size(st, ctx),
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..5f4b435 100644
+          index 5ef7dd4..ac68b69 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
@@ -2117,10 +2395,12 @@ jobs:
                    Island::Ai => tr("AI limits"),
                    Island::Github => "GitHub",
                    Island::ScreenTime => tr("Screen time"),
-          @@ -376,10 +378,19 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -376,10 +378,21 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "bar.reserve_space",
                        "bar.distance",
                        "bar.backing",
+          +            "bar.status_size",
+          +            "bar.clock_size",
           +            "bar.menu_zoom",
           +            "bar.sizes",
           +            "bar.start_zoom",
@@ -2137,25 +2417,18 @@ jobs:
                        "bar.order",
                        "bar.left",
                        "bar.right",
-          @@ -406,6 +417,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -406,6 +419,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "pill.changes",
                        "pill.music",
                        "pill.keys",
           +            "pill.visualizer",
           +            "pill.visualizer_place",
+          +            "pill.fixed",
+          +            "pill.width",
                        "pill.progress",
                        "pill.player",
                        "pill.lyrics",
-          @@ -413,6 +426,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
-                   ],
-                   Page::Apps => &[
-                       "bar.icon_size",
-          +            "bar.status_size",
-          +            "bar.clock_size",
-                       "bar.magnify",
-                       "bar.growth",
-                       "bar.hop",
-          @@ -509,6 +524,7 @@ fn page_rows(l: &mut List, p: Page) {
+          @@ -509,6 +526,7 @@ fn page_rows(l: &mut List, p: Page) {
                    Page::General => general(l),
                    Page::Look => look(l),
                    Page::Bar => bar(l),
@@ -2163,7 +2436,7 @@ jobs:
                    Page::Islands => islands(l),
                    Page::Apps => apps(l),
                    Page::Home => home(l),
-          @@ -577,9 +593,9 @@ fn look(l: &mut List) {
+          @@ -577,9 +595,9 @@ fn look(l: &mut List) {
                        l.pick(
                            tr("Background"),
                            tr("Live blurs what is behind; wallpaper costs less"),
@@ -2175,7 +2448,7 @@ jobs:
                            l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
                        }
                    } else {
-          @@ -654,6 +670,40 @@ fn hiding_note(l: &mut List, now: Hide) {
+          @@ -654,6 +672,40 @@ fn hiding_note(l: &mut List, now: Hide) {
                }
            }
            
@@ -2216,10 +2489,14 @@ jobs:
            fn bar(l: &mut List) {
                let st = l.ui.st;
                let cfg = &st.cfg;
-          @@ -700,6 +750,24 @@ fn bar(l: &mut List) {
+          @@ -700,6 +752,28 @@ fn bar(l: &mut List) {
                    tr("One strip of glass from side to side"),
                    picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
                );
+          +    l.section(tr("Status and clock on the full bar"));
+          +    let (status, clock) = (cfg.bar.status_size, cfg.bar.clock_size);
+          +    l.amount(tr("Wi-Fi, sound and battery symbols"), &format!("{} px", status as u32), (status - Bar::STATUS_MIN) / (Bar::STATUS_MAX - Bar::STATUS_MIN), Slide::StatusSize);
+          +    l.amount(tr("Clock size"), &format!("{clock} px"), (clock - Bar::CLOCK_MIN) / (Bar::CLOCK_MAX - Bar::CLOCK_MIN), Slide::ClockSize);
           +    l.section(tr("Size of floating windows"));
           +    l.amount(tr("All menus and panels"), &format!("{} %", cfg.bar.menu_zoom as u32), (cfg.bar.menu_zoom - 60.0) / 80.0, Slide::MenuZoom);
           +    for (kind, name) in [
@@ -2241,7 +2518,7 @@ jobs:
                l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
                l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
                if !cfg.bar.edge.upright() {
-          @@ -760,6 +828,19 @@ fn islands(l: &mut List) {
+          @@ -760,6 +834,19 @@ fn islands(l: &mut List) {
                            l.pick(island_name(i), sub, &places)
                        }
                    }
@@ -2261,7 +2538,19 @@ jobs:
                    if i == Island::Disk && now.is_some() {
                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
                        // Known since the island measures them.
-          @@ -902,6 +983,8 @@ fn pill(l: &mut List) {
+          @@ -888,6 +975,11 @@ fn pill(l: &mut List) {
+                   AtRest::Weather if cfg.weather.town.is_none() => l.button(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Choose"), Act::Open(What::Settings(Page::Feeds))),
+                   _ => {}
+               }
+          +    l.toggle(tr("Fixed pill size"), tr("It keeps one width, and long text passes by"), cfg.pill.fixed, |c| c.pill.fixed ^= true);
+          +    if cfg.pill.fixed {
+          +        let w = cfg.pill.width;
+          +        l.amount(tr("Pill width"), &format!("{} px", w as u32), (w - PillCfg::WIDTH_MIN) / (PillCfg::WIDTH_MAX - PillCfg::WIDTH_MIN), Slide::PillWidth);
+          +    }
+               l.toggle(tr("Music"), tr("What plays is listed below, so that you can leave it out"), cfg.pill.music, |c| c.pill.music ^= true);
+               if cfg.pill.music {
+                   let mut all: Vec<&String> = cfg.pill.quiet.iter().chain(st.players.iter().map(|p| &p.app)).collect();
+          @@ -902,6 +994,8 @@ fn pill(l: &mut List) {
                }
                if cfg.pill.music {
                    l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
@@ -2270,17 +2559,7 @@ jobs:
                    l.toggle(tr("How far the song is"), tr("A thin line at the bottom of the pill"), cfg.pill.progress, |c| c.pill.progress ^= true);
                    l.toggle(tr("The player on its own"), tr("A click on the music opens only the player instead of all of Home"), cfg.pill.player, |c| c.pill.player ^= true);
                    l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
-          @@ -940,6 +1023,9 @@ fn apps(l: &mut List) {
-               l.section(tr("Icons of the apps"));
-               let size = cfg.bar.icon_size;
-               l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN), Slide::IconSize);
-          +    let (status, clock) = (cfg.bar.status_size, cfg.bar.clock_size);
-          +    l.amount(tr("Status symbol size"), &format!("{} px", status as u32), (status - Bar::STATUS_MIN) / (Bar::STATUS_MAX - Bar::STATUS_MIN), Slide::StatusSize);
-          +    l.amount(tr("Clock size"), &format!("{clock} px"), (clock - Bar::CLOCK_MIN) / (Bar::CLOCK_MAX - Bar::CLOCK_MIN), Slide::ClockSize);
-               l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
-               if cfg.bar.magnify {
-                   let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
-          @@ -1062,6 +1148,7 @@ fn search(l: &mut List) {
+          @@ -1062,6 +1156,7 @@ fn search(l: &mut List) {
                if cfg.general.win_key {
                    buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
                }
@@ -2288,7 +2567,7 @@ jobs:
                l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
                l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
                // Floating panels are at their buttons, and so is Start then.
-          @@ -1070,7 +1157,7 @@ fn search(l: &mut List) {
+          @@ -1070,7 +1165,7 @@ fn search(l: &mut List) {
                let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
                let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
                l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
