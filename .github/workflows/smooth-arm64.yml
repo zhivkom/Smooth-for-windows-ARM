@@ -41,10 +41,10 @@ jobs:
         run: |
           git apply --verbose <<'WEATHER_PATCH'
           diff --git a/crates/compose/src/parts.rs b/crates/compose/src/parts.rs
-          index 8070fb0..7e25e01 100644
+          index 8070fb0..fd91c85 100644
           --- a/crates/compose/src/parts.rs
           +++ b/crates/compose/src/parts.rs
-          @@ -142,46 +142,116 @@ impl Frame {
+          @@ -142,55 +142,135 @@ impl Frame {
                }
            }
            
@@ -56,9 +56,11 @@ jobs:
                shapes: Vec<CompositionSpriteShape>,
           +    /// Drawn with lines rather than filled shapes.
           +    stroked: bool,
-           }
-           const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
-          +const NAME: [char; 5] = ['a', 'b', 'c', 'd', 'e'];
+          +}
+          +/// How many bands of sound there are to show.
+          +pub const BANDS: usize = 12;
+          +const BAR: [&HSTRING; BANDS] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e"), h!("f"), h!("g"), h!("h"), h!("i"), h!("j"), h!("k"), h!("l")];
+          +const NAME: [char; BANDS] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'];
           +
           +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
           +pub enum Dance {
@@ -74,11 +76,13 @@ jobs:
           +
           +/// The loudness at `at`, 0–1 from the first to the last place, between the two bands next to it.
           +fn loudness(at: f32, factor: f32) -> String {
-          +    let x = at.clamp(0.0, 1.0) * 4.0;
-          +    let low = (x.floor() as usize).min(3);
+          +    let x = at.clamp(0.0, 1.0) * (BANDS - 1) as f32;
+          +    let low = (x.floor() as usize).min(BANDS - 2);
           +    let part = x - low as f32;
-          +    format!("((p.{} * {:.4} + p.{} * {:.4}) * {factor:.4})", NAME[low], 1.0 - part, NAME[low + 1], part)
-          +}
+          +    // A spring swings past its end: never below nothing nor above all.
+          +    format!("Clamp((p.{} * {:.4} + p.{} * {:.4}) * {factor:.4}, 0.0, 1.0)", NAME[low], 1.0 - part, NAME[low + 1], part)
+           }
+          -const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
            
            impl Wave {
           -    pub fn new(gfx: &Gfx, r: Rect, col: Color) -> Result<Wave> {
@@ -147,7 +151,7 @@ jobs:
           +            };
           +            for i in 0..n {
           +                // With many of them neighbours differ, or they would move as one block.
-          +                let factor = if n > 5 { 0.55 + 0.45 * (i as f32 * 1.9).sin().abs() } else { 1.0 };
+          +                let factor = if n > 5 { 0.75 + 0.25 * (i as f32 * 1.9).sin().abs() } else { 1.0 };
           +                let level = loudness(i as f32 / (n - 1) as f32, factor);
           +                let x = (i as f32 * step + (step - w) / 2.0).round();
           +                let tall = format!("({w} + ({} - {w}) * {level})", r.h);
@@ -178,10 +182,32 @@ jobs:
           -        self.shapes.iter().try_for_each(|s| s.SetFillBrush(&b))
           +        self.shapes.iter().try_for_each(|s| if self.stroked { s.SetStrokeBrush(&b) } else { s.SetFillBrush(&b) })
                }
-               /// Loudness of each bar, 0–1; it is reached in `time`.
-               pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+          -    /// Loudness of each bar, 0–1; it is reached in `time`.
+          -    pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+          +    /// Loudness of each band, 0–1. Each goes there on a loose spring; with no `time` to speak of it is there at once.
+          +    pub fn set(&self, levels: &[f32; BANDS], time: Duration) -> Result<()> {
+                   let c = self.props.Compositor()?;
+                   for (n, v) in BAR.iter().zip(levels) {
+          -            let a = c.CreateScalarKeyFrameAnimation()?;
+          -            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
+          -            a.SetDuration(span(time))?;
+          -            self.props.StartAnimation(n, &a)?;
+          +            // Loud is made louder and quiet quieter, so that the beat can be seen.
+          +            let v = (v.clamp(0.0, 1.0).powf(1.35) * 1.15).min(1.0);
+          +            if time <= Duration::from_millis(1) {
+          +                self.props.InsertScalar(n, v)?;
+          +                continue;
+          +            }
+          +            let a = c.CreateSpringScalarAnimation()?;
+          +            a.SetDampingRatio(0.42)?;
+          +            a.SetPeriod(span(Duration::from_millis(75)))?;
+          +            a.SetFinalValue(&single(v)?)?;
+          +            self.props.StartAnimation(*n, &a)?;
+                   }
+                   Ok(())
+               }
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..05fe3fc 100644
+          index 7a0c139..c248e40 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
           @@ -99,6 +99,18 @@ choice!(
@@ -237,7 +263,17 @@ jobs:
                    Island::Ai,
                    Island::Github,
                    Island::ScreenTime,
-          @@ -524,6 +538,34 @@ pub struct Bar {
+          @@ -498,6 +512,9 @@ pub struct Bar {
+               pub backing: Backing,
+               /// App icon size in device-independent pixels.
+               pub icon_size: f32,
+          +    /// How large the symbols of the status and the clock are on the full bar.
+          +    pub status_size: f32,
+          +    pub clock_size: f32,
+               pub magnify: bool,
+               /// How many times its size an icon has under the pointer.
+               pub growth: f32,
+          @@ -524,6 +541,37 @@ pub struct Bar {
                /// Show a window whole while pointing at its preview.
                pub peek: bool,
                pub meters: Meters,
@@ -250,6 +286,9 @@ jobs:
           +    pub auto_minimize: bool,
           +    /// How large what floats is, in percent: menus and panels, Start, and the window of the settings.
           +    pub menu_zoom: f32,
+          +    /// Those menus and panels that have a size of their own, by the names in `PANELS`.
+          +    pub sizes: BTreeMap<String, f32>,
+          +    pub mini_music: MiniMusic,
           +    pub start_zoom: f32,
           +    pub window_zoom: f32,
           +    /// What the minimized bar shows.
@@ -272,7 +311,7 @@ jobs:
                pub disk: DiskShows,
                /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
                pub drive: String,
-          @@ -639,6 +681,45 @@ impl Bar {
+          @@ -639,6 +687,49 @@ impl Bar {
                pub fn islands(&self) -> impl Iterator<Item = Island> + '_ {
                    Self::ZONES.into_iter().flat_map(|z| self.row(z).iter().copied())
                }
@@ -282,6 +321,10 @@ jobs:
           +    }
           +    pub fn set_length(&mut self, i: Island, l: f32) {
           +        self.lengths.insert(format!("{i:?}"), l);
+          +    }
+          +    /// How large a panel of this kind is, in percent.
+          +    pub fn panel_zoom(&self, kind: &str) -> f32 {
+          +        self.sizes.get(kind).copied().unwrap_or(self.menu_zoom)
           +    }
           +    pub fn mini_shows(&self, m: MiniItem) -> bool {
           +        self.mini.contains(&m)
@@ -318,7 +361,27 @@ jobs:
                /// Which row an island is in, if it is on the bar at all.
                pub fn zone(&self, i: Island) -> Option<Zone> {
                    Self::ZONES.into_iter().find(|z| self.row(*z).contains(&i))
-          @@ -881,9 +962,17 @@ impl Status {
+          @@ -767,6 +858,8 @@ impl Bar {
+                   self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+                   self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
+                   self.recent = self.recent.min(Bar::RECENT_MAX);
+          +        self.status_size = if self.status_size.is_finite() { self.status_size.clamp(Bar::STATUS_MIN, Bar::STATUS_MAX) } else { 15.0 };
+          +        self.clock_size = if self.clock_size.is_finite() { self.clock_size.clamp(Bar::CLOCK_MIN, Bar::CLOCK_MAX) } else { 13.5 };
+                   self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+               }
+           }
+          @@ -823,6 +916,10 @@ impl Profile {
+           
+           impl Bar {
+               pub const DISTANCE_MAX: f32 = 24.0;
+          +    pub const STATUS_MIN: f32 = 12.0;
+          +    pub const STATUS_MAX: f32 = 24.0;
+          +    pub const CLOCK_MIN: f32 = 11.0;
+          +    pub const CLOCK_MAX: f32 = 22.0;
+               pub const ICON_SIZE_MIN: f32 = 16.0;
+               pub const ICON_SIZE_MAX: f32 = 32.0;
+               pub const GROWTH_MIN: f32 = 1.1;
+          @@ -881,9 +978,24 @@ impl Status {
                }
            }
            
@@ -326,17 +389,33 @@ jobs:
           +    /// How the music is drawn while it plays.
           +    Visualizer { Bars, Wave, Dots, Lines }
           +);
+          +choice!(
+          +    /// Where it is, next to the song.
+          +    VisualPlace { Beside, Behind, Below }
+          +);
+          +choice!(
+          +    /// What the minimized bar shows while something plays: the song, with it the visualizer behind, or that alone.
+          +    MiniMusic { Info, Behind, Visualizer }
+          +);
           +
            #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
            #[serde(default)]
            pub struct PillCfg {
           +    pub visualizer: Visualizer,
-          +    /// It lies behind the song and not next to it.
-          +    pub visualizer_behind: bool,
+          +    pub visualizer_place: VisualPlace,
                pub at_rest: AtRest,
                /// For `AtRest::Words`. Empty: the greeting.
                pub words: String,
-          @@ -1164,6 +1253,20 @@ impl Default for Bar {
+          @@ -1147,6 +1259,8 @@ impl Default for Bar {
+                       distance: 8.0,
+                       backing: Backing::Off,
+                       icon_size: 26.0,
+          +            status_size: 15.0,
+          +            clock_size: 13.5,
+                       magnify: true,
+                       growth: 1.4,
+                       hop: true,
+          @@ -1164,6 +1278,22 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -345,6 +424,8 @@ jobs:
           +            minimized: false,
           +            auto_minimize: false,
           +            menu_zoom: 100.0,
+          +            sizes: BTreeMap::new(),
+          +            mini_music: MiniMusic::Info,
           +            start_zoom: 100.0,
           +            window_zoom: 100.0,
           +            mini: vec![MiniItem::Clock, MiniItem::Keyboard, MiniItem::Network, MiniItem::Sound, MiniItem::Battery, MiniItem::Weather, MiniItem::Pill],
@@ -357,25 +438,101 @@ jobs:
                        disk: DiskShows::Free,
                        drive: String::new(),
                        adapter: String::new(),
-          @@ -1216,7 +1319,7 @@ impl Default for Status {
+          @@ -1216,7 +1346,7 @@ impl Default for Status {
            }
            impl Default for PillCfg {
                fn default() -> Self {
           -        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
-          +        Self { visualizer: Visualizer::Bars, visualizer_behind: false, at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+          +        Self { visualizer: Visualizer::Bars, visualizer_place: VisualPlace::Beside, at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
                }
            }
            impl Default for Home {
-          @@ -1404,6 +1507,9 @@ impl Config {
+          @@ -1404,6 +1534,11 @@ impl Config {
                    self.home.notifications || self.alerts.in_pill || self.alerts.codes
                }
                pub fn repair(&mut self) {
           +        for z in [&mut self.bar.menu_zoom, &mut self.bar.start_zoom, &mut self.bar.window_zoom] {
           +            *z = if z.is_finite() { z.clamp(60.0, 140.0) } else { 100.0 };
           +        }
+          +        self.bar.sizes.retain(|_, z| z.is_finite());
+          +        self.bar.sizes.values_mut().for_each(|z| *z = z.clamp(60.0, 140.0));
                    // A language this version does not have, from a newer one or a typo, follows the system.
                    if crate::i18n::find(&self.general.language).is_none() {
                        self.general.language = crate::i18n::AUTO.into();
+          diff --git a/crates/platform/src/audio.rs b/crates/platform/src/audio.rs
+          index c388116..0de8f7d 100644
+          --- a/crates/platform/src/audio.rs
+          +++ b/crates/platform/src/audio.rs
+          @@ -431,7 +431,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+               });
+               tx
+           }
+          -pub const BANDS: usize = 5;
+          +pub const BANDS: usize = 12;
+           static LISTENING: AtomicU32 = AtomicU32::new(0);
+           
+           /// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
+          @@ -498,7 +498,7 @@ fn together(frame: &[f32]) -> f32 {
+               sum / loud.max(frame.len().min(2)) as f32
+           }
+           
+          -const N: usize = 1024;
+          +const N: usize = 2048;
+           fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
+               unsafe {
+                   let e = enumerator()?;
+          @@ -555,7 +555,7 @@ fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Re
+           const SILENCE: f32 = -120.0;
+           /// How far below its loudest moments a band can drop before its bar lies flat, in dB. Music as it is sold today stays
+           /// within a few dB, so measured against full scale the bars would hardly move.
+          -const SPAN: f32 = 22.0;
+          +const SPAN: f32 = 18.0;
+           /// Anything whose peaks are lower than this is shown as quiet, not blown up.
+           const FAINT: f32 = -38.0;
+           
+          @@ -584,7 +584,7 @@ impl Dance {
+                       let top = t * 0.8 + loudest * 0.2;
+                       let now = ((db - top) / SPAN + 1.0).clamp(0.0, 1.0);
+                       // Up at once, down gently.
+          -            *o = if now > *o { *o + (now - *o) * 0.65 } else { *o * 0.7 + now * 0.3 };
+          +            *o = if now > *o { *o + (now - *o) * 0.9 } else { *o * 0.45 + now * 0.55 };
+                   }
+                   if self.out.iter().all(|v| *v < 0.01) {
+                       self.out = [0.0; BANDS];
+          @@ -601,13 +601,13 @@ fn bands(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
+               let mut re: Vec<f32> = (0..N).map(|i| ring[(at + i) % N] * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())).collect();
+               let mut im = vec![0f32; N];
+               fft(&mut re, &mut im);
+          -    const EDGES: [f32; BANDS + 1] = [50.0, 160.0, 400.0, 1000.0, 3000.0, 10000.0];
+          +    const EDGES: [f32; BANDS + 1] = [40.0, 90.0, 150.0, 230.0, 340.0, 500.0, 750.0, 1100.0, 1700.0, 2600.0, 4000.0, 6500.0, 11000.0];
+               std::array::from_fn(|b| {
+                   let i = |hz: f32| ((hz * N as f32 / rate) as usize).clamp(1, N / 2 - 1);
+                   let (lo, hi) = (i(EDGES[b]), i(EDGES[b + 1]).max(i(EDGES[b]) + 1));
+                   let peak = (lo..hi).map(|k| re[k].hypot(im[k])).fold(0.0, f32::max) / (N as f32 / 4.0);
+                   // Music gets quieter towards the treble; lift it so that all bars dance.
+          -        20.0 * (peak * (1.0 + b as f32 * 0.9)).max(1e-6).log10()
+          +        20.0 * (peak * (1.0 + b as f32 * 0.33)).max(1e-6).log10()
+               })
+           }
+           fn fft(re: &mut [f32], im: &mut [f32]) {
+          @@ -648,7 +648,7 @@ mod tests {
+               use super::*;
+               #[test]
+               fn a_tone_lights_up_its_band() {
+          -        for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {
+          +        for (hz, band) in [(50.0, 0), (120.0, 1), (190.0, 2), (280.0, 3), (420.0, 4), (620.0, 5), (900.0, 6), (1400.0, 7), (2100.0, 8), (3200.0, 9), (5000.0, 10), (8500.0, 11)] {
+                       let ring: Vec<f32> = (0..N).map(|i| (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin() * 0.5).collect();
+                       let b = bands(&ring, 0, 48000.0);
+                       let top = (0..BANDS).max_by(|x, y| b[*x].total_cmp(&b[*y])).unwrap();
+          @@ -665,7 +665,7 @@ mod tests {
+               }
+               #[test]
+               fn silence_settles_to_exact_zero_and_goes_idle() {
+          -        let mut d = Dance { out: [0.8, 0.6, 0.9, 0.4, 0.5], ..Default::default() };
+          +        let mut d = Dance { out: [0.8; BANDS], ..Default::default() };
+                   let sent: Vec<_> = (0..40).filter_map(|_| d.step([SILENCE; BANDS])).collect();
+                   assert_eq!(sent.last().copied(), Some([0.0; BANDS]));
+                   assert_eq!(d.step([SILENCE; BANDS]), None);
           diff --git a/crates/platform/src/wins.rs b/crates/platform/src/wins.rs
           index 7d9e3b8..047c005 100644
           --- a/crates/platform/src/wins.rs
@@ -396,7 +553,7 @@ jobs:
                if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
                    return true;
           diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-          index e4a0142..1eaf24b 100644
+          index e4a0142..969ee7f 100644
           --- a/crates/shell/src/app.rs
           +++ b/crates/shell/src/app.rs
           @@ -95,6 +95,8 @@ pub enum Tick {
@@ -408,6 +565,15 @@ jobs:
                /// A list has stopped, so readers of the screen can be told where everything is now.
                Rested,
                /// Icons that blinked may have stopped.
+          @@ -886,7 +888,7 @@ impl App {
+                           self.st.levels = [0.0; os::audio::BANDS];
+                           let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
+                           for s in &self.screens {
+          -                    s.levels(&[0.0; 5], time);
+          +                    s.levels(&[0.0; os::audio::BANDS], time);
+                           }
+                       }
+                   }
           @@ -981,6 +983,7 @@ impl App {
                            }
                        }
@@ -528,8 +694,17 @@ jobs:
                        What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
+          @@ -3830,7 +3877,7 @@ mod tests {
+               }
+               #[test]
+               fn stale_levels_after_pause_are_ignored() {
+          -        let live = [0.7, 0.5, 0.9, 0.4, 0.6];
+          +        let live = [0.7; os::audio::BANDS];
+                   assert_eq!(active_levels(true, true, live), Some(live));
+                   assert_eq!(active_levels(false, false, live), None);
+                   assert_eq!(active_levels(true, false, live), None);
           diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
-          index 8cf3f29..f8d9dc2 100644
+          index 8cf3f29..0648996 100644
           --- a/crates/shell/src/input.rs
           +++ b/crates/shell/src/input.rs
           @@ -764,7 +764,7 @@ impl App {
@@ -541,16 +716,25 @@ jobs:
                        match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                            Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                            None => Ok(()),
-          @@ -959,6 +959,8 @@ impl App {
+          @@ -959,6 +959,17 @@ impl App {
                        Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
                        Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
                        Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
-          +            Slide::MenuZoom => self.set(|c| c.bar.menu_zoom = 60.0 + (v * 16.0).round() * 5.0),
+          +            // The slider for all of them takes those along that had a size of their own.
+          +            Slide::MenuZoom => self.set(|c| {
+          +                c.bar.menu_zoom = 60.0 + (v * 16.0).round() * 5.0;
+          +                c.bar.sizes.clear();
+          +            }),
+          +            Slide::PanelZoom(kind) => self.set(|c| {
+          +                c.bar.sizes.insert((*kind).into(), 60.0 + (v * 16.0).round() * 5.0);
+          +            }),
           +            Slide::StartZoom => self.set(|c| c.bar.start_zoom = 60.0 + (v * 16.0).round() * 5.0),
+          +            Slide::StatusSize => self.set(|c| c.bar.status_size = (Bar::STATUS_MIN + (Bar::STATUS_MAX - Bar::STATUS_MIN) * v).round()),
+          +            Slide::ClockSize => self.set(|c| c.bar.clock_size = ((Bar::CLOCK_MIN + (Bar::CLOCK_MAX - Bar::CLOCK_MIN) * v) * 2.0).round() / 2.0),
                        Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
                    }
                }
-          @@ -984,10 +986,11 @@ impl App {
+          @@ -984,10 +995,11 @@ impl App {
                        return;
                    }
                    let Some(s) = screen.surface(*slot) else { return };
@@ -564,7 +748,7 @@ jobs:
                    let outside = self.st.start_folder.is_some() && !s.rect.contains(x, y) && screen.hit(&self.st, x, y).is_some_and(|(slot, _)| screen.surface(slot).is_some_and(|s| s.what == What::Start));
                    let Some(d) = &mut self.st.pin_drag else { return };
                    let old = (d.gap, d.target);
-          @@ -1094,7 +1097,7 @@ impl App {
+          @@ -1094,7 +1106,7 @@ impl App {
                fn scroll_to(&mut self, n: usize, slot: Slot, y: f32) {
                    let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
                        let what = s.what.clone();
@@ -573,7 +757,7 @@ jobs:
                    });
                    self.rests();
                }
-          @@ -1302,7 +1305,7 @@ impl App {
+          @@ -1302,7 +1314,7 @@ impl App {
                    if self.composing() {
                        self.cancel_ime();
                    }
@@ -582,7 +766,7 @@ jobs:
                    let sh = self.gfx.shared.clone();
                    let masked = self.st.masked(f);
                    let Some(t) = self.st.drafts.get_mut(&f) else { return };
-          @@ -1758,7 +1761,7 @@ impl App {
+          @@ -1758,7 +1770,7 @@ impl App {
                    if self.st.field.is_some() {
                        if let Some((n, slot)) = self.front() {
                            let s = &self.screens[n];
@@ -591,7 +775,7 @@ jobs:
                                let r = crate::surface::px(r, s.scale);
                                win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                            }
-          @@ -1800,7 +1803,7 @@ impl App {
+          @@ -1800,7 +1812,7 @@ impl App {
                            let from = self.screen(here).and_then(|s| {
                                let bar = s.surface(Slot::Bar(Island::Apps)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
                                let button = bar.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Start)));
@@ -720,7 +904,7 @@ jobs:
            }
            /// How tall a panel of an island can be.
           diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-          index c4e9e15..b769a54 100644
+          index c4e9e15..19d62ff 100644
           --- a/crates/shell/src/overlay.rs
           +++ b/crates/shell/src/overlay.rs
           @@ -371,7 +371,7 @@ impl Overlay {
@@ -899,6 +1083,15 @@ jobs:
                }
                pub fn island(&self, i: Island) -> Option<Rect> {
                    self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
+          @@ -1189,7 +1192,7 @@ impl Overlay {
+                   let _ = self.lens.follow(self.edge.turn((x - r.x, y - r.y)).0 * self.scale);
+               }
+           
+          -    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+          +    pub fn levels(&self, v: &[f32; smooth_platform::audio::BANDS], time: Duration) {
+                   for (_, s) in &self.bar {
+                       s.page.levels(v, time);
+                   }
           @@ -1208,7 +1211,7 @@ impl Overlay {
                /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
                /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
@@ -940,7 +1133,7 @@ jobs:
                            let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                            p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
           diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
-          index 3bfa57a..10f3b65 100644
+          index 3bfa57a..c15b8b9 100644
           --- a/crates/shell/src/state.rs
           +++ b/crates/shell/src/state.rs
           @@ -133,6 +133,8 @@ pub enum Page {
@@ -963,16 +1156,19 @@ jobs:
            }
            
            #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-          @@ -197,6 +199,8 @@ pub enum Slide {
+          @@ -197,6 +199,11 @@ pub enum Slide {
                Shadows,
                Corners,
                IconSize,
+          +    StatusSize,
+          +    ClockSize,
           +    MenuZoom,
+          +    PanelZoom(&'static str),
           +    StartZoom,
                Growth,
                Recent,
                Distance,
-          @@ -997,7 +1001,21 @@ impl State {
+          @@ -997,7 +1004,21 @@ impl State {
                        return;
                    }
                    let look = &self.cfg.look;
@@ -995,7 +1191,7 @@ jobs:
                    let line = match look.border {
                        Border::Normal => return,
                        Border::Clear if dark => Color::WHITE.alpha(0.45),
-          @@ -1199,6 +1217,10 @@ impl State {
+          @@ -1199,6 +1220,10 @@ impl State {
                    self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
                }
                pub fn hide_on(&self, monitor: isize) -> Hide {
@@ -1007,7 +1203,7 @@ jobs:
                }
                /// The islands of a screen, from left to right.
           diff --git a/crates/shell/src/surface.rs b/crates/shell/src/surface.rs
-          index db9934e..5451714 100644
+          index db9934e..9f2db20 100644
           --- a/crates/shell/src/surface.rs
           +++ b/crates/shell/src/surface.rs
           @@ -4,7 +4,8 @@ use crate::state::{Act, Field, State, What};
@@ -1070,7 +1266,7 @@ jobs:
           +                    behind,
           +                );
           +                // Behind words it stays faint, so that they can be read.
-          +                let c = if behind { c.alpha(0.34) } else { c };
+          +                let c = if behind { c.alpha(0.5) } else { c };
                            match &mut self.wave {
           -                    Some((at, col, w)) if *at == r => {
           +                    Some((at, col, was, w)) if *at == r && *was == how => {
@@ -1116,9 +1312,12 @@ jobs:
                                    // It stands on the edge of the screen; the mark turns around its middle.
                                    let ground = if s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
                                    l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
-          @@ -930,7 +963,7 @@ impl Page {
+          @@ -928,9 +961,9 @@ impl Page {
+                   Ok(DragIcon { host: self.above.clone(), layer })
+               }
            
-               pub fn levels(&self, v: &[f32; 5], time: Duration) {
+          -    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+          +    pub fn levels(&self, v: &[f32; smooth_platform::audio::BANDS], time: Duration) {
                    if let Some(w) = &self.wave {
           -            let _ = w.2.set(v, time);
           +            let _ = w.3.set(v, time);
@@ -1274,7 +1473,7 @@ jobs:
                                text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                                secret: field == Some(Field::WifiPassword),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..96cb2e6 100644
+          index ee579e0..73041bc 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -1288,7 +1487,7 @@ jobs:
            use smooth_core::bluetooth::{rings, DeviceKind};
            use smooth_core::color::{Color, Palette};
           -use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
-          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize, StartMark, MiniItem};
+          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize, StartMark, MiniItem, MiniMusic, VisualPlace};
            use smooth_core::date::{countdown, minutes, Date};
            use smooth_core::feeds::Sky;
            use smooth_core::i18n::{comma, pair, plural, span, tr};
@@ -1309,7 +1508,7 @@ jobs:
                        _ => H,
                    };
                    Flow { ui, sh, c: st.pal, x: 0.0, h, down }
-          @@ -126,14 +129,77 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+          @@ -126,14 +129,101 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
            }
            pub fn pill_height(st: &State, monitor: isize) -> f32 {
                match st.pill(monitor) {
@@ -1341,8 +1540,32 @@ jobs:
           +    let c = f.c;
           +    let what = st.pill(ctx.monitor);
           +    if what == Pill::Media {
-          +        f.gap(12.0);
-          +        f.add(180.0, |ui, r| ui.out.wave = Some((r.center(180.0, 16.0), music_color(st), st.cfg.pill.visualizer, false)));
+          +        let Some(t) = &st.track else { return handle(f) };
+          +        let look = st.cfg.pill.visualizer;
+          +        if st.cfg.bar.mini_music == MiniMusic::Visualizer {
+          +            f.gap(12.0);
+          +            f.add(220.0, |ui, r| ui.out.wave = Some((r.center(220.0, 18.0), music_color(st), look, false)));
+          +            f.gap(12.0);
+          +            return;
+          +        }
+          +        if st.cfg.bar.mini_music == MiniMusic::Behind {
+          +            f.add(0.0, |ui, _| {
+          +                let a = ui.p.area();
+          +                ui.out.wave = Some((rect(a.h / 2.0, 3.0, a.w - a.h, a.h - 6.0), music_color(st), look, true));
+          +            });
+          +        }
+          +        let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
+          +        let w = f.wide(&says, 12.5, 600).ceil() + 1.0;
+          +        f.gap(10.0);
+          +        f.add(18.0, |ui, r| {
+          +            let r = r.center(18.0, 18.0);
+          +            match &st.cover {
+          +                Some(k) => ui.p.image(&k.1, r, 5.0, 1.0),
+          +                None => ui.picture(&IconRef::App(t.app.clone()), r),
+          +            }
+          +        });
+          +        f.gap(8.0);
+          +        f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 600, c.text));
           +        f.gap(12.0);
           +        return;
           +    }
@@ -1388,7 +1611,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +266,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +290,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -1396,7 +1619,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +322,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +346,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -1408,7 +1631,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -348,9 +420,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
+          @@ -348,9 +444,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
            }
            fn gauge(f: &mut Flow, v: f32, glyph: char) {
                let c = f.c;
@@ -1422,7 +1645,7 @@ jobs:
                });
            }
            /// The last `n` loads.
-          @@ -360,17 +433,44 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +457,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -1442,7 +1665,7 @@ jobs:
           +        ($n:literal) => {
           +            ($n, &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/weather/", $n, ".png"))[..])
           +        };
-               }
+          +    }
           +    let (name, bytes) = match s {
           +        Sky::Clear if day => file!("sun"),
           +        Sky::Clear => file!("moon"),
@@ -1456,7 +1679,7 @@ jobs:
           +    };
           +    thread_local! {
           +        static SEEN: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<Bitmap>>> = Default::default();
-          +    }
+               }
           +    SEEN.with(|seen| {
           +        if let Some(b) = seen.borrow().get(name) {
           +            return Some(b.clone());
@@ -1468,6 +1691,10 @@ jobs:
           +    })
           +}
           +/// The picture of the sky in a square of the bar.
+          +/// The weather on a lying bar follows the size of the app icons. Its pictures have room around them, so they are a little larger.
+          +fn sky_size(st: &State) -> f32 {
+          +    (st.cfg.bar.icon_size * 1.1).min(38.0)
+          +}
           +fn sky_sign(f: &mut Flow, s: Sky, day: bool, size: f32) {
           +    f.add(size, |ui, r| {
           +        if let Some(b) = sky_picture(s, day) {
@@ -1477,7 +1704,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,9 +720,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,9 +748,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -1502,7 +1729,19 @@ jobs:
                    Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
                    Island::Pill => return pill(f, st, ctx),
                    Island::Apps => return apps(f, st, ctx),
-          @@ -646,21 +761,24 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -631,6 +774,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                   Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+                   Island::Status => {
+                       f.gap(6.0);
+          +            // The thin bar has its own sizes, with the clock as large as the symbols.
+          +            let thin = st.cfg.bar.is_minimized();
+          +            let k = if thin { 1.0 } else { st.cfg.bar.status_size / 15.0 };
+          +            let clock_size = if thin { 15.0 } else { st.cfg.bar.clock_size };
+          +            let date_size = if thin { 13.0 } else { clock_size - 0.5 };
+                       let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+                           let from = f.x;
+                           // The clickable area goes under what is drawn, so reserve it first.
+          @@ -646,35 +794,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -1511,7 +1750,7 @@ jobs:
           +            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather) && !st.cfg.bar.order.contains(&Island::Weather) && !st.cfg.bar.is_minimized()) {
                            chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
           -                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-          +                    sky_sign(f, w.sky, w.day, 20.0);
+          +                    sky_sign(f, w.sky, w.day, if f.down { 20.0 } else { sky_size(st) });
                                f.step(5.0);
                                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                            });
@@ -1523,7 +1762,8 @@ jobs:
                            chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
                                // As wide as the widest of them, so that the clock stays where it is.
                                let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
-                               f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
+          -                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
+          +                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5 * k, 600, c.dim);
                            });
                        }
           -            let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
@@ -1531,7 +1771,16 @@ jobs:
                        if !rings.is_empty() {
                            let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
                            chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
-          @@ -674,7 +792,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                               for (n, (d, v)) in rings.iter().enumerate() {
+                                   f.gap(if n > 0 { 7.0 } else { 0.0 });
+          -                        f.add(20.0, |ui, r| {
+          +                        f.add(20.0 * k, |ui, r| {
+                                       let col = device_color(*v, &c);
+          -                            ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
+          -                            ui.p.icon(device_glyph(d.kind), r, 9.0, col);
+          +                            ui.p.ring(r.cx(), r.cy(), 9.0 * k, 2.0 * k, *v as f32 / 100.0, col, c.track);
+          +                            ui.p.icon(device_glyph(d.kind), r, 9.0 * k, col);
+                                   });
                                }
                            });
                        }
@@ -1546,7 +1795,37 @@ jobs:
                        if !shown.is_empty() {
                            let words = status(st);
                            chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-          @@ -708,9 +832,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -683,14 +840,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                                       f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
+                                   }
+                                   match (s, &st.battery) {
+          -                            (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
+          -                            (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
+          +                            (Symbol::Microphone, _) => f.icon(g::MIC, 13.0 * k, c.warn),
+          +                            (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0 * k, c.good),
+                                       // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
+          -                            (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
+          -                            (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
+          -                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
+          +                            (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0 * k, c.text),
+          +                            (Symbol::Network, _) => f.icon(net_glyph(st), 15.0 * k, if st.net.online { c.text } else { c.dim }),
+          +                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0 * k, if st.sound.muted { c.dim } else { c.text }),
+                                       (Symbol::Battery, Some(b)) => {
+          -                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+          +                                f.icon(battery_glyph(b), 17.0 * k, battery_color(b, &c, c.text));
+                                           let low = b.percent <= Status::LOW && !b.plugged;
+                                           let number = match st.cfg.status.battery_percent {
+                                               Percentage::Always => true,
+          @@ -699,7 +856,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                                           };
+                                           if number {
+                                               f.step(3.0);
+          -                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
+          +                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 * k }, 400, c.dim);
+                                           }
+                                       }
+                                       _ => {}
+          @@ -708,9 +865,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
@@ -1566,16 +1845,37 @@ jobs:
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -725,7 +857,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -723,20 +888,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                               return lines(f, if clock { &time } else { "" }, &date);
+                           }
                            if !clock {
-                               return f.text(&date, 13.0, 400, c.dim);
+          -                    return f.text(&date, 13.0, 400, c.dim);
+          +                    return f.text(&date, date_size, 400, c.dim);
                            }
           -                if st.cfg.status.two_lines && !date.is_empty() {
+          -                    let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
           +                if st.cfg.status.two_lines && !date.is_empty() && !mini {
-                               let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
+          +                    // Two lines have less room to grow.
+          +                    let small = (clock_size - 1.0).min(15.0);
+          +                    let w = f.wide(&date, small - 1.5, 400).max(f.wide(&time, small, 600)).max(f.wide(&like, small, 600)).ceil() + 1.0;
                                return f.add(w, |ui, r| {
-                                   ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
-          @@ -745,6 +877,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          -                        ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
+          -                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
+          +                        ui.center(&time, rect(r.x, r.cy() - 17.0, r.w, 19.0), small, 600, c.text);
+          +                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 16.0), small - 1.5, 400, c.dim);
+                               });
+                           }
+                           if !date.is_empty() {
+          -                    f.text(&date, 13.0, 400, c.dim);
+          +                    f.text(&date, date_size, 400, c.dim);
+                               f.gap(7.0);
+                           }
+          -                f.sized(&time, &like, 13.5, 600, c.text);
+          +                f.sized(&time, &like, clock_size, 600, c.text);
+                       });
+                       f.gap(6.0);
+                       return;
+          @@ -745,6 +912,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                }
                let form = match i.meter() {
                    true if f.down => Meters::Compact,
@@ -1590,7 +1890,7 @@ jobs:
                    true => st.cfg.bar.meters,
                    false => Meters::Full,
                };
-          @@ -757,6 +897,26 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -757,6 +932,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
@@ -1598,10 +1898,12 @@ jobs:
           +            Some(w) => {
           +                let size = if st.cfg.bar.is_minimized() { WeatherSize::Small } else { st.cfg.bar.weather_size };
           +                let (picture, number, words) = match size {
-          +                    WeatherSize::Small => (18.0, 12.0, 11.5),
-          +                    WeatherSize::Medium => (23.0, 13.5, 12.5),
-          +                    WeatherSize::Large => (30.0, 16.0, 14.0),
+          +                    WeatherSize::Small => (0.85, 12.0, 11.5),
+          +                    WeatherSize::Medium => (1.0, 13.5, 12.5),
+          +                    WeatherSize::Large => (1.15, 16.0, 14.0),
           +                };
+          +                // The thin bar keeps its small picture.
+          +                let picture = if st.cfg.bar.is_minimized() || f.down { if f.down { 23.0 * picture } else { 18.0 } } else { (sky_size(st) * picture).min(38.0) };
           +                sky_sign(f, w.sky, w.day, picture);
           +                f.step(6.0);
           +                f.text(&degrees(st, w.temp), number, 600, c.text);
@@ -1617,7 +1919,7 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1036,7 +1196,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+          @@ -1036,7 +1233,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                            _ => Drawn::Mark,
                        };
@@ -1633,20 +1935,40 @@ jobs:
                        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
                        s.alt = Act::Open(What::Menu(Menu::System));
                        s.pic = Some(START.into());
-          @@ -1235,7 +1402,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1181,6 +1385,17 @@ pub fn shot_place(st: &State) -> Option<Rect> {
+           const KEY: f32 = 30.0;
+           const COVER: f32 = 48.0;
+           
+          +/// The song on one line with the visualizer under it, as wide as the words or as there is room.
+          +fn under(f: &mut Flow, st: &State, t: &smooth_platform::media::Track, room: Option<f32>) {
+          +    let c = f.c;
+          +    let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) };
+          +    let w = room.unwrap_or_else(|| (f.wide(&says, 13.0, 600).ceil() + 2.0).clamp(150.0, 260.0));
+          +    f.add(w, |ui, r| {
+          +        ui.text(&says, rect(r.x, 4.0, r.w, 18.0), 13.0, 600, c.text);
+          +        ui.out.wave = Some((rect(r.x, 24.0, r.w, 16.0), music_color(st), st.cfg.pill.visualizer, false));
+          +    });
+          +}
+          +
+           fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+               let c = ui.c;
+               let full = ui.p.measure(&t.title, 13.0, 600);
+          @@ -1235,7 +1450,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
           -                f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
-          +                sky_sign(f, w.sky, w.day, 20.0);
+          +                sky_sign(f, w.sky, w.day, sky_size(st).min(36.0));
                            f.gap(8.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(8.0);
-          @@ -1281,6 +1448,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1281,6 +1496,17 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                    }
                    Pill::Media => {
                        let Some(t) = &st.track else { return };
-          +            let behind = st.cfg.pill.visualizer_behind;
+          +            let behind = st.cfg.pill.visualizer_place == VisualPlace::Behind;
+          +            // Under the words, which then are on one line.
+          +            let below = st.cfg.pill.visualizer_place == VisualPlace::Below && !singing(st);
           +            if behind {
           +                f.add(0.0, |ui, _| {
           +                    // Across the straight part of the pill, under the cover and the words.
@@ -1658,20 +1980,38 @@ jobs:
                        if st.cfg.pill.progress && t.duration > 0.0 {
                            f.add(0.0, |ui, _| {
                                // Along the straight part of the edge.
-          @@ -1307,8 +1483,10 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1304,11 +1530,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
+                           if singing(st) {
+                               f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
+          +                } else if below {
+          +                    under(f, st, t, None);
                            } else {
                                f.add(shown, |ui, r| song(ui, st, t, r));
                            }
           -                f.gap(14.0);
           -                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-          +                if !behind {
+          +                if !behind && !below {
           +                    f.gap(14.0);
-          +                    f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st), st.cfg.pill.visualizer, false)));
+          +                    f.add(36.0, |ui, r| ui.out.wave = Some((r.center(36.0, 26.0), music_color(st), st.cfg.pill.visualizer, false)));
           +                }
                            f.gap(16.0);
                            return;
                        };
-          @@ -1513,7 +1691,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1316,7 +1546,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+                       let room = keys.width - COVER;
+                       let left = room - 3.0 * KEY - 14.0;
+                       let step = if left >= 84.0 {
+          -                f.add(left, |ui, r| song(ui, st, t, r));
+          +                if below {
+          +                    under(f, st, t, Some(left));
+          +                } else {
+          +                    f.add(left, |ui, r| song(ui, st, t, r));
+          +                }
+                           f.gap(6.0);
+                           KEY
+                       } else {
+          @@ -1513,7 +1747,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -1680,7 +2020,7 @@ jobs:
                            f.gap(1.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(9.0);
-          @@ -1558,7 +1736,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1558,7 +1792,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                            });
                        }
                        f.gap(6.0);
@@ -1709,7 +2049,7 @@ jobs:
                            i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                            i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
           diff --git a/crates/shell/src/views/mod.rs b/crates/shell/src/views/mod.rs
-          index 9bf5a62..b569f1a 100644
+          index 9bf5a62..13f0328 100644
           --- a/crates/shell/src/views/mod.rs
           +++ b/crates/shell/src/views/mod.rs
           @@ -102,6 +102,8 @@ pub fn topics(w: &What) -> u32 {
@@ -1721,7 +2061,7 @@ jobs:
                    What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
                    What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
                    What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
-          @@ -199,8 +201,26 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
+          @@ -199,8 +201,34 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
                Key { shell, content }
            }
            
@@ -1732,6 +2072,14 @@ jobs:
           +        What::Island(_) | What::Tip(_) | What::Carried(_) | What::Welcome(_) | What::Switcher => 100.0,
           +        What::Start | What::StartFolder(_) => st.cfg.bar.start_zoom,
           +        What::Settings(_) => st.cfg.bar.window_zoom,
+          +        What::Home => st.cfg.bar.panel_zoom("home"),
+          +        What::Player => st.cfg.bar.panel_zoom("player"),
+          +        What::Quick(_) => st.cfg.bar.panel_zoom("quick"),
+          +        What::Calendar => st.cfg.bar.panel_zoom("calendar"),
+          +        What::Widget(_) | What::Weather | What::Windows(_) => st.cfg.bar.panel_zoom("widgets"),
+          +        What::Menu(_) => st.cfg.bar.panel_zoom("menus"),
+          +        What::Note => st.cfg.bar.panel_zoom("notes"),
+          +        What::Clips | What::Shot => st.cfg.bar.panel_zoom("clipboard"),
           +        _ => st.cfg.bar.menu_zoom,
           +    };
           +    percent / 100.0
@@ -1750,7 +2098,7 @@ jobs:
                    What::Island(i) => bar::size(st, sh, ctx, *i),
                    What::Home => home::size(st, ctx),
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..54c422a 100644
+          index 5ef7dd4..5f4b435 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
@@ -1769,18 +2117,19 @@ jobs:
                    Island::Ai => tr("AI limits"),
                    Island::Github => "GitHub",
                    Island::ScreenTime => tr("Screen time"),
-          @@ -376,10 +378,18 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -376,10 +378,19 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "bar.reserve_space",
                        "bar.distance",
                        "bar.backing",
           +            "bar.menu_zoom",
+          +            "bar.sizes",
           +            "bar.start_zoom",
           +            "bar.window_zoom",
           +            "bar.start_mark",
                        "bar.locked",
                        "bar.scrolling",
                    ],
-          +        Page::Mini => &["bar.minimized", "bar.auto_minimize", "bar.mini"],
+          +        Page::Mini => &["bar.minimized", "bar.auto_minimize", "bar.mini", "bar.mini_music"],
                    Page::Islands => &[
           +            "bar.lengths",
           +            "bar.weather_text",
@@ -1788,16 +2137,25 @@ jobs:
                        "bar.order",
                        "bar.left",
                        "bar.right",
-          @@ -406,6 +416,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -406,6 +417,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "pill.changes",
                        "pill.music",
                        "pill.keys",
           +            "pill.visualizer",
-          +            "pill.visualizer_behind",
+          +            "pill.visualizer_place",
                        "pill.progress",
                        "pill.player",
                        "pill.lyrics",
-          @@ -509,6 +521,7 @@ fn page_rows(l: &mut List, p: Page) {
+          @@ -413,6 +426,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+                   ],
+                   Page::Apps => &[
+                       "bar.icon_size",
+          +            "bar.status_size",
+          +            "bar.clock_size",
+                       "bar.magnify",
+                       "bar.growth",
+                       "bar.hop",
+          @@ -509,6 +524,7 @@ fn page_rows(l: &mut List, p: Page) {
                    Page::General => general(l),
                    Page::Look => look(l),
                    Page::Bar => bar(l),
@@ -1805,7 +2163,7 @@ jobs:
                    Page::Islands => islands(l),
                    Page::Apps => apps(l),
                    Page::Home => home(l),
-          @@ -577,9 +590,9 @@ fn look(l: &mut List) {
+          @@ -577,9 +593,9 @@ fn look(l: &mut List) {
                        l.pick(
                            tr("Background"),
                            tr("Live blurs what is behind; wallpaper costs less"),
@@ -1817,7 +2175,7 @@ jobs:
                            l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
                        }
                    } else {
-          @@ -654,6 +667,40 @@ fn hiding_note(l: &mut List, now: Hide) {
+          @@ -654,6 +670,40 @@ fn hiding_note(l: &mut List, now: Hide) {
                }
            }
            
@@ -1851,26 +2209,39 @@ jobs:
           +    ] {
           +        l.switch(name, "", cfg.bar.mini_shows(m), Act::Set(Rc::new(move |c: &mut Config| c.bar.toggle_mini(m))));
           +    }
-          +    l.note(tr("While something plays, the thin bar shows the visualizer alone."));
+          +    l.pick(tr("While something plays"), "", picks!(cfg.bar.mini_music, bar.mini_music; tr("Song") => MiniMusic::Info, tr("Song and visualizer") => MiniMusic::Behind, tr("Visualizer only") => MiniMusic::Visualizer));
           +    l.note(tr("Notifications and codes show even with the pill off."));
           +}
           +
            fn bar(l: &mut List) {
                let st = l.ui.st;
                let cfg = &st.cfg;
-          @@ -700,6 +747,11 @@ fn bar(l: &mut List) {
+          @@ -700,6 +750,24 @@ fn bar(l: &mut List) {
                    tr("One strip of glass from side to side"),
                    picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
                );
           +    l.section(tr("Size of floating windows"));
-          +    l.amount(tr("Menus and panels"), &format!("{} %", cfg.bar.menu_zoom as u32), (cfg.bar.menu_zoom - 60.0) / 80.0, Slide::MenuZoom);
+          +    l.amount(tr("All menus and panels"), &format!("{} %", cfg.bar.menu_zoom as u32), (cfg.bar.menu_zoom - 60.0) / 80.0, Slide::MenuZoom);
+          +    for (kind, name) in [
+          +        ("home", tr("Home panel")),
+          +        ("quick", tr("Quick settings")),
+          +        ("calendar", tr("Calendar")),
+          +        ("widgets", tr("Weather and widgets")),
+          +        ("player", tr("Music player")),
+          +        ("menus", tr("Right-click menus")),
+          +        ("notes", tr("Notification cards")),
+          +        ("clipboard", tr("Clipboard and screenshots")),
+          +    ] {
+          +        let z = cfg.bar.panel_zoom(kind);
+          +        l.amount(name, &format!("{} %", z as u32), (z - 60.0) / 80.0, Slide::PanelZoom(kind));
+          +    }
           +    l.amount(tr("Start"), &format!("{} %", cfg.bar.start_zoom as u32), (cfg.bar.start_zoom - 60.0) / 80.0, Slide::StartZoom);
           +    l.pick(tr("Settings window"), "", picks!(cfg.bar.window_zoom, bar.window_zoom; "70 %" => 70.0, "80 %" => 80.0, "90 %" => 90.0, "100 %" => 100.0, "120 %" => 120.0, "140 %" => 140.0));
           +    l.section(tr("Behaviour"));
                l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
                l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
                if !cfg.bar.edge.upright() {
-          @@ -760,6 +812,19 @@ fn islands(l: &mut List) {
+          @@ -760,6 +828,19 @@ fn islands(l: &mut List) {
                            l.pick(island_name(i), sub, &places)
                        }
                    }
@@ -1890,16 +2261,26 @@ jobs:
                    if i == Island::Disk && now.is_some() {
                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
                        // Known since the island measures them.
-          @@ -902,6 +967,8 @@ fn pill(l: &mut List) {
+          @@ -902,6 +983,8 @@ fn pill(l: &mut List) {
                }
                if cfg.pill.music {
                    l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
           +        l.pick(tr("Visualizer"), "", picks!(cfg.pill.visualizer, pill.visualizer; tr("Bars") => Visualizer::Bars, tr("Wave") => Visualizer::Wave, tr("Dots") => Visualizer::Dots, tr("Lines") => Visualizer::Lines));
-          +        l.toggle(tr("Visualizer behind the song"), tr("Instead of next to it"), cfg.pill.visualizer_behind, |c| c.pill.visualizer_behind ^= true);
+          +        l.pick(tr("Visualizer place"), "", picks!(cfg.pill.visualizer_place, pill.visualizer_place; tr("Beside") => VisualPlace::Beside, tr("Behind") => VisualPlace::Behind, tr("Below") => VisualPlace::Below));
                    l.toggle(tr("How far the song is"), tr("A thin line at the bottom of the pill"), cfg.pill.progress, |c| c.pill.progress ^= true);
                    l.toggle(tr("The player on its own"), tr("A click on the music opens only the player instead of all of Home"), cfg.pill.player, |c| c.pill.player ^= true);
                    l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
-          @@ -1062,6 +1129,7 @@ fn search(l: &mut List) {
+          @@ -940,6 +1023,9 @@ fn apps(l: &mut List) {
+               l.section(tr("Icons of the apps"));
+               let size = cfg.bar.icon_size;
+               l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN), Slide::IconSize);
+          +    let (status, clock) = (cfg.bar.status_size, cfg.bar.clock_size);
+          +    l.amount(tr("Status symbol size"), &format!("{} px", status as u32), (status - Bar::STATUS_MIN) / (Bar::STATUS_MAX - Bar::STATUS_MIN), Slide::StatusSize);
+          +    l.amount(tr("Clock size"), &format!("{clock} px"), (clock - Bar::CLOCK_MIN) / (Bar::CLOCK_MAX - Bar::CLOCK_MIN), Slide::ClockSize);
+               l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+               if cfg.bar.magnify {
+                   let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
+          @@ -1062,6 +1148,7 @@ fn search(l: &mut List) {
                if cfg.general.win_key {
                    buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
                }
@@ -1907,7 +2288,7 @@ jobs:
                l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
                l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
                // Floating panels are at their buttons, and so is Start then.
-          @@ -1070,7 +1138,7 @@ fn search(l: &mut List) {
+          @@ -1070,7 +1157,7 @@ fn search(l: &mut List) {
                let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
                let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
                l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
