@@ -207,7 +207,7 @@ jobs:
                    Ok(())
                }
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..a854450 100644
+          index 7a0c139..22255e7 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
           @@ -53,7 +53,8 @@ choice!(
@@ -391,7 +391,7 @@ jobs:
                pub const ICON_SIZE_MIN: f32 = 16.0;
                pub const ICON_SIZE_MAX: f32 = 32.0;
                pub const GROWTH_MIN: f32 = 1.1;
-          @@ -881,9 +979,27 @@ impl Status {
+          @@ -881,9 +979,28 @@ impl Status {
                }
            }
            
@@ -404,8 +404,9 @@ jobs:
           +    VisualPlace { Beside, Behind, Below }
           +);
           +choice!(
-          +    /// What the minimized bar shows while something plays: the song, with it the visualizer behind, or that alone.
-          +    MiniMusic { Info, Behind, Visualizer }
+          +    /// What the minimized bar shows while something plays: the song, with it the visualizer behind or after it, or
+          +    /// that alone.
+          +    MiniMusic { Info, Behind, Beside, Visualizer }
           +);
           +
            #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -419,7 +420,7 @@ jobs:
                pub at_rest: AtRest,
                /// For `AtRest::Words`. Empty: the greeting.
                pub words: String,
-          @@ -949,6 +1065,8 @@ pub struct Home {
+          @@ -949,6 +1066,8 @@ pub struct Home {
                pub todo: bool,
                pub notifications: bool,
                pub calendar: bool,
@@ -428,16 +429,18 @@ jobs:
                pub focus_minutes: i64,
                /// The break that starts by itself afterwards; 0 for none.
                pub break_minutes: i64,
-          @@ -1041,6 +1159,8 @@ pub struct Games {
+          @@ -1041,6 +1160,10 @@ pub struct Games {
            pub struct Feeds {
                pub github: String,
                pub calendars: Vec<String>,
           +    /// Feeds, or websites that have one.
           +    pub news: Vec<String>,
+          +    /// Minutes from one look for news to the next.
+          +    pub news_every: u32,
                pub clipboard: bool,
                /// Leave out what looks like a key, a token or a private key.
                pub skip_secrets: bool,
-          @@ -1147,6 +1267,8 @@ impl Default for Bar {
+          @@ -1147,6 +1270,8 @@ impl Default for Bar {
                        distance: 8.0,
                        backing: Backing::Off,
                        icon_size: 26.0,
@@ -446,7 +449,7 @@ jobs:
                        magnify: true,
                        growth: 1.4,
                        hop: true,
-          @@ -1164,6 +1286,22 @@ impl Default for Bar {
+          @@ -1164,6 +1289,22 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -469,7 +472,7 @@ jobs:
                        disk: DiskShows::Free,
                        drive: String::new(),
                        adapter: String::new(),
-          @@ -1214,9 +1352,13 @@ impl Default for Status {
+          @@ -1214,9 +1355,13 @@ impl Default for Status {
                    }
                }
            }
@@ -484,7 +487,7 @@ jobs:
                }
            }
            impl Default for Home {
-          @@ -1229,6 +1371,7 @@ impl Default for Home {
+          @@ -1229,6 +1374,7 @@ impl Default for Home {
                        todo: true,
                        notifications: true,
                        calendar: true,
@@ -492,16 +495,16 @@ jobs:
                        focus_minutes: 25,
                        break_minutes: 0,
                        timers: [5, 15],
-          @@ -1304,7 +1447,7 @@ impl Default for Games {
+          @@ -1304,7 +1450,7 @@ impl Default for Games {
            }
            impl Default for Feeds {
                fn default() -> Self {
           -        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
-          +        Self { github: String::new(), calendars: vec![], news: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
+          +        Self { github: String::new(), calendars: vec![], news: vec![], news_every: 15, clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
                }
            }
            
-          @@ -1404,6 +1547,12 @@ impl Config {
+          @@ -1404,6 +1550,12 @@ impl Config {
                    self.home.notifications || self.alerts.in_pill || self.alerts.codes
                }
                pub fn repair(&mut self) {
@@ -514,6 +517,14 @@ jobs:
                    // A language this version does not have, from a newer one or a typo, follows the system.
                    if crate::i18n::find(&self.general.language).is_none() {
                        self.general.language = crate::i18n::AUTO.into();
+          @@ -1430,6 +1582,7 @@ impl Config {
+                   self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+                   self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
+                   self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
+          +        self.feeds.news_every = self.feeds.news_every.clamp(1, 24 * 60);
+                   self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
+                   self.feeds.remember = self.feeds.remember.clamp(10, 1000);
+               }
           diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
           index 0f6efba..b7f00fc 100644
           --- a/crates/core/src/lib.rs
@@ -528,15 +539,106 @@ jobs:
            pub mod quickadd;
           diff --git a/crates/core/src/news.rs b/crates/core/src/news.rs
           new file mode 100644
-          index 0000000..f652313
+          index 0000000..a8e5808
           --- /dev/null
           +++ b/crates/core/src/news.rs
-          @@ -0,0 +1,439 @@
+          @@ -0,0 +1,609 @@
           +//! Headlines from RSS and Atom feeds, and where a website says it has one.
           +use crate::date::Date;
+          +use serde::{Deserialize, Serialize};
+          +use std::collections::BTreeMap;
+          +
+          +/// The numbers of stories among those of notifications start here, far above what Windows counts to.
+          +pub const FIRST_ID: u32 = 0xF000_0000;
+          +/// So many wait to be read at most.
+          +const KEPT: usize = 50;
+          +
+          +/// A story that waits to be read. Nothing else of it is kept.
+          +#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+          +#[serde(default)]
+          +pub struct Item {
+          +    pub id: u32,
+          +    pub title: String,
+          +    pub link: String,
+          +    /// The source as it was added.
+          +    pub feed: String,
+          +    /// What the feed calls itself.
+          +    pub source: String,
+          +    /// The file of its photo; empty without one.
+          +    pub picture: String,
+          +    pub at: i64,
+          +}
+          +
+          +#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+          +#[serde(default)]
+          +pub struct Inbox {
+          +    /// The newest first.
+          +    pub items: Vec<Item>,
+          +    /// What has been told of each source, so that nothing read or cleared comes back. Only numbers that stand for links.
+          +    pub seen: BTreeMap<String, Vec<u64>>,
+          +    /// Where the feed of a website was found.
+          +    pub found: BTreeMap<String, String>,
+          +    next: u32,
+          +}
+          +
+          +/// A number that stands for a text.
+          +pub fn hash(s: &str) -> u64 {
+          +    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+          +}
+          +
+          +impl Inbox {
+          +    /// What of a feed is to be told, the newest first: only the newest one of a source that has just been added.
+          +    pub fn fresh(&self, feed: &str, stories: &[Story]) -> Vec<Story> {
+          +        let seen = self.seen.get(feed);
+          +        let mut new: Vec<Story> = stories.iter().filter(|s| seen.is_none_or(|v| !v.contains(&hash(&s.link)))).cloned().collect();
+          +        // Stable, so that without dates the order of the feed stays, which has the newest first.
+          +        new.sort_by_key(|s| std::cmp::Reverse(s.at));
+          +        new.truncate(if seen.is_some() { 10 } else { 1 });
+          +        new
+          +    }
+          +    /// All that the feed has now counts as told.
+          +    pub fn mark(&mut self, feed: &str, stories: &[Story]) {
+          +        if stories.is_empty() {
+          +            return;
+          +        }
+          +        let mut now: Vec<u64> = stories.iter().map(|s| hash(&s.link)).collect();
+          +        // Some that have left the feed can come back to it.
+          +        let before: Vec<u64> = self.seen.get(feed).into_iter().flatten().filter(|h| !now.contains(h)).copied().collect();
+          +        now.extend(before);
+          +        now.truncate(600);
+          +        self.seen.insert(feed.into(), now);
+          +    }
+          +    /// Keep a story. Returns what no longer has room.
+          +    pub fn add(&mut self, feed: &str, story: Story, picture: String, now: i64) -> Vec<Item> {
+          +        if self.items.iter().any(|i| i.link == story.link) {
+          +            return vec![];
+          +        }
+          +        let id = FIRST_ID + self.next % 0x0FFF_0000;
+          +        self.next = self.next.wrapping_add(1);
+          +        let at = if story.at > 0 { story.at.min(now) } else { now };
+          +        let item = Item { id, title: story.title, link: story.link, feed: feed.into(), source: story.source, picture, at };
+          +        let place = self.items.iter().position(|i| i.at <= at).unwrap_or(self.items.len());
+          +        self.items.insert(place, item);
+          +        self.items.split_off(self.items.len().min(KEPT))
+          +    }
+          +    pub fn remove(&mut self, id: u32) -> Option<Item> {
+          +        let n = self.items.iter().position(|i| i.id == id)?;
+          +        Some(self.items.remove(n))
+          +    }
+          +    /// Forget the sources that are no longer wanted, and return what was waiting of them.
+          +    pub fn keep_feeds(&mut self, feeds: &[String]) -> Vec<Item> {
+          +        self.seen.retain(|f, _| feeds.contains(f));
+          +        self.found.retain(|f, _| feeds.contains(f));
+          +        let (kept, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| feeds.contains(&i.feed));
+          +        self.items = kept;
+          +        gone
+          +    }
+          +}
           +
           +#[derive(Clone, Debug, PartialEq)]
           +pub struct Story {
+          +    /// The address of its photo; empty if the feed has none.
+          +    pub picture: String,
           +    pub title: String,
           +    /// Always an address of the web.
           +    pub link: String,
@@ -798,6 +900,9 @@ jobs:
           +        link: String,
           +        guid: String,
           +        date: String,
+          +        /// One that is meant to stand for the story, and one out of its text.
+          +        picture: String,
+          +        inside: String,
           +    }
           +    // A web page is not a feed, and reading a large one as if it were would take long.
           +    if !["<rss", "<feed", "<rdf:RDF", "<channel"].iter().any(|t| text.contains(t)) {
@@ -815,6 +920,16 @@ jobs:
           +                    draft = Some(Draft::default());
           +                    open.clear();
           +                    continue;
+          +                }
+          +                if let Some(d) = draft.as_mut() {
+          +                    if let Some(url) = media(tag, rest) {
+          +                        if d.picture.is_empty() {
+          +                            d.picture = url;
+          +                        }
+          +                    }
+          +                    if tag.eq_ignore_ascii_case("img") && d.inside.is_empty() {
+          +                        d.inside = photo(rest).unwrap_or_default();
+          +                    }
           +                }
           +                if let Some(d) = draft.as_mut().filter(|_| tag == "link" && open.is_empty()) {
           +                    if let Some(href) = attribute(rest, "href") {
@@ -846,6 +961,7 @@ jobs:
           +                    (Some(d), ["pubDate" | "published" | "dc:date"]) => d.date = t,
           +                    // When it was changed counts only if nothing says when it came out.
           +                    (Some(d), ["updated"]) if d.date.is_empty() => d.date = t,
+          +                    (Some(d), ["description" | "content" | "content:encoded" | "summary"]) if d.inside.is_empty() => d.inside = first_photo(&t),
           +                    (None, [.., "channel" | "feed", "title"]) => name.push_str(&t),
           +                    _ => {}
           +                }
@@ -860,9 +976,49 @@ jobs:
           +        .filter_map(|(d, at)| {
           +            let title = clean(&d.title);
           +            let link = join(base, if d.link.is_empty() && d.guid.starts_with("http") { &d.guid } else { &d.link })?;
-          +            (!title.is_empty()).then(|| Story { title, link, source: name.clone(), at })
+          +            let picture = [&d.picture, &d.inside].into_iter().find(|p| !p.is_empty()).and_then(|p| join(base, p)).and_then(|p| address(&p)).unwrap_or_default();
+          +            (!title.is_empty()).then(|| Story { picture, title, link, source: name.clone(), at })
           +        })
           +        .collect()
+          +}
+          +
+          +/// The photo a tag of a feed attaches to its story.
+          +fn media(tag: &str, rest: &str) -> Option<String> {
+          +    let kind = |k| attribute(rest, k).unwrap_or_default().to_ascii_lowercase();
+          +    let url = match tag {
+          +        "enclosure" | "media:content" => attribute(rest, "url")?,
+          +        "media:thumbnail" => return attribute(rest, "url"),
+          +        "link" if kind("rel") == "enclosure" => attribute(rest, "href")?,
+          +        _ => return None,
+          +    };
+          +    let lower = url.to_ascii_lowercase();
+          +    let path = lower.split(['?', '#']).next().unwrap_or("");
+          +    let a_photo = kind("type").starts_with("image/") || kind("medium") == "image" || [".jpg", ".jpeg", ".png", ".webp", ".gif"].iter().any(|e| path.ends_with(e));
+          +    a_photo.then_some(url)
+          +}
+          +/// The address in an `img` tag, unless it is one of those that only count the readers.
+          +fn photo(rest: &str) -> Option<String> {
+          +    let tiny = ["width", "height"].iter().any(|k| attribute(rest, k).is_some_and(|v| v == "0" || v == "1"));
+          +    attribute(rest, "src").filter(|s| !tiny && !s.starts_with("data:"))
+          +}
+          +fn first_photo(html: &str) -> String {
+          +    pieces(html)
+          +        .find_map(|p| match p {
+          +            Piece::Open(tag, rest, _) if tag.eq_ignore_ascii_case("img") => photo(rest),
+          +            _ => None,
+          +        })
+          +        .unwrap_or_default()
+          +}
+          +/// The photo a web page names for those who pass it on.
+          +pub fn page_picture(html: &str, base: &str) -> Option<String> {
+          +    ["og:image", "twitter:image"].into_iter().find_map(|wanted| {
+          +        html.split('<').filter(|t| t.get(..5).is_some_and(|t| t.eq_ignore_ascii_case("meta "))).find_map(|tag| {
+          +            let tag = tag.split_once('>').map_or(tag, |x| x.0);
+          +            let name = attribute(tag, "property").or_else(|| attribute(tag, "name"))?;
+          +            let url = attribute(tag, "content").filter(|u| name == wanted && !u.is_empty())?;
+          +            address(&join(base, &url)?)
+          +        })
+          +    })
           +}
           +
           +/// The feeds a web page points to, those of comments last.
@@ -955,8 +1111,33 @@ jobs:
           +        let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title><entry><source><title>Other</title></source>
           +            <title type="html">Hello</title><link rel="self" href="/self"/><link href="/post"/><updated>2027-01-01T10:00:00+02:00</updated></entry></feed>"#;
           +        let s = stories(atom, "https://b.org/feed.xml");
-          +        assert_eq!(s, [Story { title: "Hello".into(), link: "https://b.org/post".into(), source: "Blog".into(), at: date("2027-01-01T08:00:00Z").unwrap() }]);
+          +        assert_eq!(s, [Story { picture: String::new(), title: "Hello".into(), link: "https://b.org/post".into(), source: "Blog".into(), at: date("2027-01-01T08:00:00Z").unwrap() }]);
           +        assert!(stories("<html><body><item><title>x</title></item></body></html>", "https://a.bg").is_empty());
+          +    }
+          +    #[test]
+          +    fn photos_are_found() {
+          +        let rss = r#"<rss><channel><item><title>a</title><link>https://a.bg/1</link><enclosure url="http://a.bg/p.jpg" type="image/jpeg"/></item>
+          +            <item><title>b</title><link>https://a.bg/2</link><description><![CDATA[<img src="/q.png" width="600">text]]></description></item>
+          +            <item><title>c</title><link>https://a.bg/3</link><description>&lt;img src="https://a.bg/dot.gif" width="1"&gt;</description></item></channel></rss>"#;
+          +        let s = stories(rss, "https://a.bg/rss");
+          +        assert_eq!(s.iter().map(|s| s.picture.as_str()).collect::<Vec<_>>(), ["https://a.bg/p.jpg", "https://a.bg/q.png", ""]);
+          +        assert_eq!(page_picture(r#"<meta property="og:image" content="/big.jpg">"#, "https://a.bg/n/1").as_deref(), Some("https://a.bg/big.jpg"));
+          +    }
+          +    #[test]
+          +    fn a_new_source_tells_its_newest_and_what_was_cleared_stays_gone() {
+          +        let story = |n: i64| Story { picture: String::new(), title: n.to_string(), link: format!("https://a.bg/{n}"), source: "A".into(), at: n };
+          +        let (mut inbox, old) = (Inbox::default(), [story(1), story(3), story(2)]);
+          +        let new = inbox.fresh("f", &old);
+          +        assert_eq!(new, [story(3)]);
+          +        inbox.mark("f", &old);
+          +        inbox.add("f", new[0].clone(), String::new(), 100);
+          +        let id = inbox.items[0].id;
+          +        assert!(id >= FIRST_ID && inbox.remove(id).is_some() && inbox.items.is_empty());
+          +        assert!(inbox.fresh("f", &old).is_empty());
+          +        assert_eq!(inbox.fresh("f", &[story(4), story(3)]), [story(4)]);
+          +        inbox.add("f", story(4), String::new(), 100);
+          +        assert_eq!(inbox.keep_feeds(&[]).len(), 1);
+          +        assert!(inbox.items.is_empty() && inbox.seen.is_empty());
           +    }
           +    #[test]
           +    fn a_page_says_where_its_feed_is() {
@@ -1065,10 +1246,45 @@ jobs:
                if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
                    return true;
           diff --git a/crates/shell/src/acts.rs b/crates/shell/src/acts.rs
-          index 771859b..316ec3a 100644
+          index 771859b..8ea14bb 100644
           --- a/crates/shell/src/acts.rs
           +++ b/crates/shell/src/acts.rs
-          @@ -1064,6 +1064,18 @@ impl App {
+          @@ -452,7 +452,19 @@ impl App {
+                           self.st.unfolded = Some(from).filter(|f| self.st.unfolded.as_ref() != Some(f));
+                           self.dirty |= topic::NOTES;
+                       }
+          +            Act::NewsCheck => {
+          +                self.st.news_checked = false;
+          +                self.dirty |= topic::VIEW;
+          +                self.later(Tick::News, 0);
+          +            }
+          +            Act::NewsClear => {
+          +                crate::app::drop_pictures(&std::mem::take(&mut self.st.news.items));
+          +                self.st.toast.take_if(|t| t.note.id >= smooth_core::news::FIRST_ID);
+          +                self.news_changed();
+          +            }
+                       Act::NotesClear => {
+          +                crate::app::drop_pictures(&std::mem::take(&mut self.st.news.items));
+          +                self.news_changed();
+                           self.to.notes(notify::Cmd::Clear);
+                           self.st.notes.clear();
+                           self.st.toast = None;
+          @@ -913,6 +925,14 @@ impl App {
+                   }
+               }
+               fn dismiss(&mut self, id: u32) {
+          +        if id >= smooth_core::news::FIRST_ID {
+          +            if let Some(item) = self.st.news.remove(id) {
+          +                crate::app::drop_pictures(&[item]);
+          +            }
+          +            self.st.toast.take_if(|t| t.note.id == id);
+          +            self.news_changed();
+          +            return;
+          +        }
+                   // Windows may have filed the message of a tray icon under a number of its own.
+                   let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
+                   if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
+          @@ -1064,6 +1084,18 @@ impl App {
                                self.say(tr(if path { "There is no such file" } else { "Only addresses that start with https:// work" }), "");
                            }
                        }
@@ -1088,10 +1304,19 @@ jobs:
                            // Explorer copies paths in quotes.
                            let from = text.trim().trim_matches('"').to_string();
           diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-          index e4a0142..9221697 100644
+          index e4a0142..ed7c7fe 100644
           --- a/crates/shell/src/app.rs
           +++ b/crates/shell/src/app.rs
-          @@ -81,6 +81,7 @@ pub enum Tick {
+          @@ -2,6 +2,8 @@
+           //! what the change touched. Between events it sleeps.
+           use crate::ask::Audience;
+           use crate::icons::FACE;
+          +use smooth_core::toast::Click;
+          +use smooth_core::news;
+           use crate::jobs::{self, Link, Loader, Msg};
+           use crate::overlay::{floats, in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+           use crate::state::*;
+          @@ -81,6 +83,7 @@ pub enum Tick {
                Line,
                /// Ask for the words of what has been playing for a moment.
                Lyrics,
@@ -1099,7 +1324,7 @@ jobs:
                /// A shortcut has rested over another shortcut.
                StartGroup,
                /// The pointer left a preview.
-          @@ -95,6 +96,8 @@ pub enum Tick {
+          @@ -95,6 +98,8 @@ pub enum Tick {
                Banner,
                /// What is being dragged hangs straight again.
                Level,
@@ -1108,7 +1333,40 @@ jobs:
                /// A list has stopped, so readers of the screen can be told where everything is now.
                Rested,
                /// Icons that blinked may have stopped.
-          @@ -597,7 +600,7 @@ impl App {
+          @@ -409,6 +414,18 @@ pub struct App {
+               quit: bool,
+           }
+           
+          +/// The stories that wait to be read.
+          +const NEWS: &str = "news.json";
+          +fn news_note(i: &news::Item) -> notify::Note {
+          +    let face = (!i.picture.is_empty()).then(|| smooth_core::toast::Face { path: i.picture.clone(), round: false });
+          +    notify::Note { id: i.id, app: i.source.clone(), aumid: String::new(), title: i.title.clone(), body: String::new(), at: i.at, face, click: Some(Click::Open(i.link.clone())), source: None, tray: None, asks: false }
+          +}
+          +/// The photo of a story goes with it.
+          +pub fn drop_pictures(gone: &[news::Item]) {
+          +    for i in gone.iter().filter(|i| !i.picture.is_empty()) {
+          +        let _ = std::fs::remove_file(&i.picture);
+          +    }
+          +}
+           pub fn file(name: &str) -> PathBuf {
+               util::data_dir().join(name)
+           }
+          @@ -442,6 +459,13 @@ impl App {
+                   let gfx = Gfx::new()?;
+                   gfx.shared.set_family(&cfg.look.font);
+                   let mut st = State::new(cfg, look);
+          +        st.news = store::load(&file(NEWS));
+          +        // Photos that nothing waits for are left from a look that came too late, or from an older version.
+          +        for e in std::fs::read_dir(jobs::news_pictures()).into_iter().flatten().flatten() {
+          +            if !st.news.items.iter().any(|i| std::path::Path::new(&i.picture) == e.path()) {
+          +                let _ = std::fs::remove_file(e.path());
+          +            }
+          +        }
+                   st.user = util::user_name();
+                   st.todos = store::load(&file(TODOS));
+                   st.own = store::load(&file(OWN));
+          @@ -597,7 +621,7 @@ impl App {
                    a.wallpaper();
                    a.power();
                    let now = Instant::now();
@@ -1117,7 +1375,7 @@ jobs:
                        a.at(t, now);
                    }
                    a.look_at_keyboard();
-          @@ -886,7 +889,7 @@ impl App {
+          @@ -886,7 +910,7 @@ impl App {
                            self.st.levels = [0.0; os::audio::BANDS];
                            let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                            for s in &self.screens {
@@ -1126,7 +1384,7 @@ jobs:
                            }
                        }
                    }
-          @@ -981,6 +984,7 @@ impl App {
+          @@ -981,6 +1005,7 @@ impl App {
                            }
                        }
                        Tick::Level => self.level(),
@@ -1134,21 +1392,15 @@ jobs:
                        Tick::Rested => crate::uia::publish(self),
                        Tick::Windows => {
                            self.windows();
-          @@ -1096,6 +1100,13 @@ impl App {
+          @@ -1096,6 +1121,7 @@ impl App {
                                self.after(Tick::Calendars, 30 * 60_000);
                            }
                        }
-          +            Tick::News => {
-          +                let urls = self.st.cfg.feeds.news.clone();
-          +                if self.st.cfg.home.news && !urls.is_empty() {
-          +                    jobs::news(&self.link, urls);
-          +                    self.after(Tick::News, 30 * 60_000);
-          +                }
-          +            }
+          +            Tick::News => self.check_news(),
                        Tick::Github => {
                            if !self.st.cfg.feeds.github.is_empty() {
                                jobs::github(&self.link, &self.st.cfg.feeds.github);
-          @@ -1245,7 +1256,7 @@ impl App {
+          @@ -1245,7 +1271,7 @@ impl App {
                        Ev::Resumed => {
                            self.after(Tick::Display, 800);
                            self.after(Tick::Minute, 0);
@@ -1157,7 +1409,7 @@ jobs:
                                self.later(t, 8000);
                            }
                            let _ = self.to.net.send(net::Cmd::Refresh);
-          @@ -1848,6 +1859,7 @@ impl App {
+          @@ -1848,6 +1874,7 @@ impl App {
                        Msg::Weather(turn, _) if !jobs::WEATHER.counts(turn) => {}
                        Msg::Towns(turn, _) | Msg::Here(turn, _) if !jobs::TOWNS.counts(turn) => {}
                        Msg::Events(turn, _) if !jobs::CALENDARS.counts(turn) => {}
@@ -1165,24 +1417,15 @@ jobs:
                        Msg::Github(turn, _) if !jobs::GITHUB.counts(turn) => {}
                        Msg::Weather(_, w) => match w {
                            Some(w) => {
-          @@ -1870,6 +1882,16 @@ impl App {
+          @@ -1870,6 +1897,7 @@ impl App {
                            st.events = v;
                            self.dirty |= topic::AGENDA;
                        }
-          +            Msg::News(_, stories, failed) => {
-          +                // Perhaps there is no network yet.
-          +                let again = stories.is_empty() && !failed.is_empty();
-          +                st.news = Some(stories);
-          +                st.news_failed = failed;
-          +                self.dirty |= topic::VIEW;
-          +                if again {
-          +                    self.later(Tick::News, 5 * 60_000);
-          +                }
-          +            }
+          +            Msg::News(_, fetched, failed) => self.news_came(fetched, failed),
                        Msg::Github(_, v) => {
                            if st.github != v {
                                st.github = v;
-          @@ -2023,7 +2045,7 @@ impl App {
+          @@ -2023,7 +2051,7 @@ impl App {
                    !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
                }
                fn wallpaper_glass(&self) -> bool {
@@ -1191,7 +1434,7 @@ jobs:
                }
                pub fn restyle(&mut self) {
                    let solid = self.solid();
-          @@ -2207,7 +2229,7 @@ impl App {
+          @@ -2207,7 +2235,7 @@ impl App {
                    if s.edge.upright() {
                        return matches!(what, Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents).then(|| (s.m.id, bar::pill_width(&self.st, &self.gfx.shared, s.ctx)));
                    }
@@ -1200,7 +1443,7 @@ jobs:
                }
                /// Its keys come when the pointer rests there, not when it passes by, and go with it.
                pub fn media_keys(&mut self) {
-          @@ -2293,7 +2315,7 @@ impl App {
+          @@ -2293,7 +2321,7 @@ impl App {
                    // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
                    // too, to leave the window in front its buttons.
                    let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
@@ -1209,7 +1452,7 @@ jobs:
                    let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
                    for s in &mut self.screens {
                        s.reserve(&self.st, on && self.st.hide_on(s.m.id) == Hide::Never);
-          @@ -2476,7 +2498,7 @@ impl App {
+          @@ -2476,7 +2504,7 @@ impl App {
                    self.reached.clear();
                    for s in &self.screens {
                        let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
@@ -1218,7 +1461,7 @@ jobs:
                            self.reached.push(s.m.id);
                        }
                        // What is in front on that screen decides, not only what has the keyboard.
-          @@ -2488,6 +2510,21 @@ impl App {
+          @@ -2488,6 +2516,21 @@ impl App {
                            covered.push(s.m.id);
                        }
                    }
@@ -1240,7 +1483,7 @@ jobs:
                    for s in &mut self.screens {
                        // What is full screen has no bar next to it.
                        let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
-          @@ -2604,6 +2641,35 @@ impl App {
+          @@ -2604,6 +2647,35 @@ impl App {
                        _ => util::cursor(),
                    }
                }
@@ -1276,7 +1519,7 @@ jobs:
                /// How far the pointer is from the edge the bar is at, if it is on that screen.
                pub fn depth(&self, s: &Overlay) -> Option<i32> {
                    let (x, y) = self.pointer();
-          @@ -2702,7 +2768,7 @@ impl App {
+          @@ -2702,7 +2774,7 @@ impl App {
                        let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
                        let Some(bar) = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))) else { return Some(s.anchor(&self.st)) };
                        let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
@@ -1285,7 +1528,7 @@ jobs:
                    });
                    let fresh = self.panel() != Some(&what);
                    let was = std::mem::take(&mut self.soft);
-          @@ -2824,7 +2890,7 @@ impl App {
+          @@ -2824,7 +2896,7 @@ impl App {
                            }
                        }
                        What::Update if self.st.update.release.is_none() => self.look_for_update(),
@@ -1294,20 +1537,107 @@ jobs:
                        What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
-          @@ -3560,6 +3626,12 @@ impl App {
+          @@ -2989,6 +3061,7 @@ impl App {
+                       notify::Event::All(v, new) => {
+                           self.st.notes_denied = false;
+                           self.st.notes = v;
+          +                self.news_notes();
+                           if !new.is_empty() {
+                               self.banner.told(Instant::now());
+                           }
+          @@ -3008,6 +3081,67 @@ impl App {
+                   self.banners();
+                   self.dirty |= topic::NOTES;
+               }
+          +    /// The stories stand among the notifications, each where its time puts it.
+          +    pub fn news_notes(&mut self) {
+          +        self.st.notes.retain(|n| n.id < news::FIRST_ID);
+          +        if self.st.cfg.home.news {
+          +            let all: Vec<_> = self.st.news.items.iter().map(news_note).collect();
+          +            self.st.notes.extend(all);
+          +            self.st.notes.sort_by_key(|n| std::cmp::Reverse(n.at));
+          +        }
+          +    }
+          +    pub fn news_changed(&mut self) {
+          +        let _ = store::save(&file(NEWS), &self.st.news);
+          +        self.news_notes();
+          +        self.dirty |= topic::NOTES | topic::VIEW;
+          +    }
+          +    pub fn check_news(&mut self) {
+          +        // What was kept from last time.
+          +        self.news_notes();
+          +        self.dirty |= topic::NOTES;
+          +        let urls = self.st.cfg.feeds.news.clone();
+          +        if !self.st.cfg.home.news || urls.is_empty() {
+          +            return;
+          +        }
+          +        if jobs::NEWS_BUSY.load(Relaxed) {
+          +            self.later(Tick::News, 10_000);
+          +            return;
+          +        }
+          +        jobs::news(&self.link, urls, self.st.news.clone());
+          +        self.later(Tick::News, self.st.cfg.feeds.news_every as u64 * 60_000);
+          +    }
+          +    fn news_came(&mut self, fetched: Vec<jobs::Fetched>, failed: Vec<String>) {
+          +        let mut newest: Option<u32> = None;
+          +        let mut latest = 0;
+          +        for f in fetched {
+          +            self.st.news.found.insert(f.feed.clone(), f.url);
+          +            self.st.news.mark(&f.feed, &f.stories);
+          +            // The oldest first, so that the newest has the highest number.
+          +            for (story, picture) in f.new.into_iter().rev() {
+          +                let link = story.link.clone();
+          +                let gone = self.st.news.add(&f.feed, story, picture, util::now());
+          +                drop_pictures(&gone);
+          +                if let Some(i) = self.st.news.items.iter().find(|i| i.link == link).filter(|i| i.at >= latest) {
+          +                    (newest, latest) = (Some(i.id), i.at);
+          +                }
+          +            }
+          +        }
+          +        // Perhaps there is no network yet.
+          +        if !failed.is_empty() && self.st.news.items.is_empty() {
+          +            self.later(Tick::News, 60_000 * (self.st.cfg.feeds.news_every as u64).min(5));
+          +        }
+          +        self.st.news_failed = failed;
+          +        self.st.news_checked = true;
+          +        self.news_changed();
+          +        // One in the pill, and all of them in the list.
+          +        let note = newest.and_then(|id| self.st.news.items.iter().find(|i| i.id == id)).map(news_note);
+          +        if let Some(n) = note.filter(|_| self.st.cfg.alerts.in_pill && !self.quiet()) {
+          +            let secs = Duration::from_secs((self.st.cfg.alerts.seconds as u64).max(12));
+          +            crate::uia::announce(self, &format!("{} {}", n.app, n.title));
+          +            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+          +            self.st.told_on = self.teller();
+          +        }
+          +    }
+               /// What we show needs no banner of Windows. While we may not read it, there is only the banner.
+               fn banners(&self) {
+                   let off = self.st.cfg.hides_banners() && !self.st.notes_denied && !self.run.trial && !self.run.hands_off;
+          @@ -3560,11 +3694,23 @@ impl App {
                        jobs::CALENDARS.next();
                        self.later(Tick::Calendars, 0);
                    }
-          +        if was.feeds.news != now.feeds.news || was.home.news != now.home.news {
-          +            self.st.news = None;
+          +        if was.feeds.news != now.feeds.news || was.home.news != now.home.news || was.feeds.news_every != now.feeds.news_every {
+          +            let gone = self.st.news.keep_feeds(&now.feeds.news);
+          +            drop_pictures(&gone);
           +            self.st.news_failed.clear();
-          +            jobs::NEWS.next();
+          +            self.st.news_checked = false;
+          +            if was.feeds.news != now.feeds.news || was.home.news != now.home.news {
+          +                jobs::NEWS.next();
+          +            }
+          +            self.news_changed();
           +            self.later(Tick::News, 0);
           +        }
                    if now.reads_notifications() != self.to.notes.is_some() {
                        self.to.notes(notify::Cmd::Stop);
                        self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
-          @@ -3830,7 +3902,7 @@ mod tests {
+                       self.st.notes.clear();
+                       self.st.notes_denied = false;
+          +            self.news_notes();
+                   }
+                   self.banners();
+                   if was.bar.badges != now.bar.badges {
+          @@ -3830,7 +3976,7 @@ mod tests {
                }
                #[test]
                fn stale_levels_after_pause_are_ignored() {
@@ -1434,79 +1764,103 @@ jobs:
                            if let Some(r) = from {
                                self.open_menu(What::Menu(Menu::System), here, r.cx(), r.cy());
           diff --git a/crates/shell/src/jobs.rs b/crates/shell/src/jobs.rs
-          index 199e745..f9cc10b 100644
+          index 199e745..cc7885d 100644
           --- a/crates/shell/src/jobs.rs
           +++ b/crates/shell/src/jobs.rs
           @@ -8,6 +8,7 @@ use smooth_core::feeds::{self, Town, Weather};
            use smooth_core::i18n::tr;
            use smooth_core::ics::{self, Event};
            use smooth_core::lyrics::{self, Song};
-          +use smooth_core::news::{self, Story};
+          +use smooth_core::news::{self, Inbox, Story};
            use smooth_core::removal::Remove;
            use smooth_core::stash::{is_shot, read_text, Picture, StashKind};
            use smooth_core::usage::{self, Plan};
-          @@ -38,6 +39,7 @@ impl Turn {
+          @@ -16,7 +17,7 @@ use smooth_platform::image::Pixels;
+           use smooth_platform::util::{data_dir, hwnd, thread, to_local};
+           use smooth_platform::Post;
+           use std::path::{Path, PathBuf};
+          -use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+          +use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}};
+           use std::sync::mpsc::{channel, Receiver, Sender};
+           use std::sync::{Arc, Mutex};
+           use std::time::{Duration, Instant};
+          @@ -38,6 +39,9 @@ impl Turn {
            pub static WEATHER: Turn = Turn(AtomicU64::new(0));
            pub static TOWNS: Turn = Turn(AtomicU64::new(0));
            pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
           +pub static NEWS: Turn = Turn(AtomicU64::new(0));
+          +/// A slow look for news must not be overtaken by the next one, or none would ever arrive.
+          +pub static NEWS_BUSY: AtomicBool = AtomicBool::new(false);
            pub static GITHUB: Turn = Turn(AtomicU64::new(0));
            pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
            
-          @@ -109,6 +111,8 @@ pub enum Msg {
+          @@ -109,6 +113,8 @@ pub enum Msg {
                /// Latitude and longitude of this computer, if Windows tells.
                Here(u64, Option<(f64, f64)>),
                Events(u64, Vec<Event>),
-          +    /// The stories, and the sources that had nothing to read.
-          +    News(u64, Vec<Story>, Vec<String>),
+          +    /// What the sources have, and those that had nothing to read.
+          +    News(u64, Vec<Fetched>, Vec<String>),
                Github(u64, Vec<(Date, u8, u32)>),
                Limits(Vec<Plan>, Found),
                /// One of the programs has answered, or a file with limits was written.
-          @@ -524,6 +528,57 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
+          @@ -524,6 +530,70 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                    link.send(Msg::Events(turn, all));
                });
            }
-          +/// The newest from every source. One that cannot be reached keeps what it had last.
-          +pub fn news(link: &Link, urls: Vec<String>) {
-          +    /// So many of one source at most, so that a busy one does not crowd out the others.
-          +    const EACH: usize = 20;
-          +    const ALL: usize = 60;
+          +/// What one source has now, and of that what is new, with the files of the photos.
+          +pub struct Fetched {
+          +    pub feed: String,
+          +    /// Where its feed is.
+          +    pub url: String,
+          +    pub stories: Vec<Story>,
+          +    pub new: Vec<(Story, String)>,
+          +}
+          +pub fn news_pictures() -> PathBuf {
+          +    data_dir().join("news")
+          +}
+          +pub fn news(link: &Link, urls: Vec<String>, inbox: Inbox) {
           +    let (link, turn) = (link.clone(), NEWS.next());
+          +    NEWS_BUSY.store(true, Relaxed);
           +    thread("news", move || {
-          +        let dir = data_dir().join("news");
-          +        let _ = std::fs::create_dir_all(&dir);
           +        let (mut all, mut failed) = (vec![], vec![]);
-          +        for u in &urls {
-          +            let copy = dir.join(format!("{:016x}.xml", hash(u)));
-          +            let stories = match feed_of(u) {
+          +        for feed in urls {
+          +            match feed_of(&feed, inbox.found.get(&feed)) {
           +                Some((url, text)) => {
-          +                    let _ = smooth_core::store::write_atomic(&copy, format!("{url}\n{text}").as_bytes());
-          +                    news::stories(&text, &url)
+          +                    let stories = news::stories(&text, &url);
+          +                    let new = inbox.fresh(&feed, &stories).into_iter().map(|s| (s.clone(), photo(&s))).collect();
+          +                    all.push(Fetched { feed, url, stories, new });
           +                }
-          +                None => {
-          +                    let kept = std::fs::read_to_string(&copy).unwrap_or_default();
-          +                    let stories = kept.split_once('\n').map_or(vec![], |(url, text)| news::stories(text, url));
-          +                    if stories.is_empty() {
-          +                        failed.push(u.clone());
-          +                    }
-          +                    stories
-          +                }
-          +            };
-          +            let mut stories = stories;
-          +            stories.sort_by_key(|s| std::cmp::Reverse(s.at));
-          +            stories.truncate(EACH);
-          +            all.extend(stories);
+          +                None => failed.push(feed),
+          +            }
           +        }
-          +        all.sort_by_key(|s| std::cmp::Reverse(s.at));
-          +        all.truncate(ALL);
+          +        NEWS_BUSY.store(false, Relaxed);
           +        link.send(Msg::News(turn, all, failed));
           +    });
           +}
-          +/// The feed behind an address: the address itself, what the page there points to, or one of the usual places.
-          +fn feed_of(url: &str) -> Option<(String, String)> {
+          +/// Save the photo of a story, from its feed or else from its page. Empty without one.
+          +fn photo(story: &Story) -> String {
+          +    let get = |u: &str, most| os::web::fetch(u, most, |_| {}).ok();
+          +    let address = if story.picture.is_empty() {
+          +        news::address(&story.link).and_then(|l| news::page_picture(&news::decode(&get(&l, 6 << 20)?), &l))
+          +    } else {
+          +        Some(story.picture.clone())
+          +    };
+          +    let Some(bytes) = address.and_then(|a| get(&a, 8 << 20)).filter(|b| os::image::decode(b, 128).is_ok()) else { return String::new() };
+          +    let file = news_pictures().join(format!("{:016x}.img", news::hash(&story.link)));
+          +    match smooth_core::store::write_atomic(&file, &bytes) {
+          +        Ok(()) => file.to_string_lossy().into_owned(),
+          +        Err(_) => String::new(),
+          +    }
+          +}
+          +/// The feed behind an address: where it was found before, the address itself, what the page there points to, or one of
+          +/// the usual places.
+          +fn feed_of(url: &str, before: Option<&String>) -> Option<(String, String)> {
           +    const LARGEST: usize = 6 << 20;
           +    let get = |u: &str| os::web::fetch(u, LARGEST, |_| {}).ok().map(|b| news::decode(&b));
           +    let fed = |u: String| get(&u).filter(|t| !news::stories(t, &u).is_empty()).map(|t| (u, t));
+          +    if let Some(found) = before.and_then(|u| fed(u.clone())) {
+          +        return Some(found);
+          +    }
           +    let page = get(url)?;
           +    if !news::stories(&page, url).is_empty() {
           +        return Some((url.into(), page));
@@ -1678,7 +2032,7 @@ jobs:
                let from = |x: f32, w: f32| if mirrored(st) { ctx.w - x - w } else { x };
                let Some(dx) = places.iter().find(|p| p.0 == i).map(|p| from(x, p.1.w) - from(p.1.x, p.1.w)).filter(|dx| *dx != 0.0) else { return };
           diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-          index c4e9e15..8df22fd 100644
+          index c4e9e15..b6b7d12 100644
           --- a/crates/shell/src/overlay.rs
           +++ b/crates/shell/src/overlay.rs
           @@ -227,6 +227,12 @@ pub struct Overlay {
@@ -1769,7 +2123,7 @@ jobs:
                    (r.left, r.top, r.right, r.bottom)
                }
                pub fn forget_strip(&mut self) {
-          @@ -485,18 +510,37 @@ impl Overlay {
+          @@ -485,18 +510,36 @@ impl Overlay {
                /// The bar is one piece now. What is full screen has nothing of the kind next to it.
                fn whole(&self, st: &State) -> bool {
                    let wanted = match st.cfg.bar.backing {
@@ -1793,21 +2147,20 @@ jobs:
           +    fn docked(st: &State) -> bool {
           +        st.cfg.bar.backing == Backing::Dock && !st.cfg.bar.is_minimized()
           +    }
-          +    /// The pill of glass around all the islands. As high as a bar, whatever has grown out of one of them.
+          +    /// The glass that joins the islands: as high as one of them and where they are, from the first to the last.
           +    fn dock_place(&self, st: &State, places: &[(Island, Rect)]) -> Option<Rect> {
           +        if !Self::docked(st) {
           +            return None;
           +        }
           +        let (edge, screen) = (self.edge, (self.ctx.w, self.ctx.h));
           +        let (from, to) = places.iter().map(|p| edge.seat(screen, p.1)).fold((f32::MAX, f32::MIN), |(a, z), s| (a.min(s.at), z.max(s.end())));
-          +        // A little room around them, but never past the edge of the screen.
-          +        let by = st.cfg.bar.distance.min(6.0);
-          +        (to > from).then(|| edge.place(screen, Seat { at: from - by - 2.0, len: to - from + 2.0 * by + 4.0, off: st.cfg.bar.distance - by, deep: views::bar::PILL_H + 2.0 * by }))
+          +        let off = st.cfg.bar.distance + (views::bar::PILL_H - views::bar::H) / 2.0;
+          +        (to > from).then(|| edge.place(screen, Seat { at: from, len: to - from, off, deep: views::bar::H }))
           +    }
                /// Is this point, in units of the interface, on the bar while that is one piece? There may be no island there.
                pub fn on_band(&self, st: &State, x: f32, y: f32) -> bool {
                    self.whole(st) && self.band_place(st, 0.0).contains(x * self.scale, y * self.scale)
-          @@ -518,16 +562,35 @@ impl Overlay {
+          @@ -518,16 +561,36 @@ impl Overlay {
                /// One strip of glass with everything on it, or a piece for each island.
                fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
                    let (whole, time) = (self.whole(st), motion.popover());
@@ -1836,7 +2189,8 @@ jobs:
           +                // It goes along as the islands come and go.
           +                if self.dock.is_some() {
           +                    let r = self.band_place(st, 0.0);
-          +                    let radius = r.w.min(r.h) / 2.0 * (st.cfg.look.corners / 100.0).min(1.0);
+          +                    // The corners of an island.
+          +                    let radius = (r.w.min(r.h) / 2.0).min(24.0 * self.scale) * st.cfg.look.corners / 100.0;
           +                    b.move_to(Shape { rect: r, radius }, motion.follow().filter(|_| b.visible()))?;
           +                }
           +            } else {
@@ -2027,7 +2381,7 @@ jobs:
                            let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                            p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
           diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
-          index 3bfa57a..d5e2a30 100644
+          index 3bfa57a..bf5d789 100644
           --- a/crates/shell/src/state.rs
           +++ b/crates/shell/src/state.rs
           @@ -133,6 +133,8 @@ pub enum Page {
@@ -2080,26 +2434,38 @@ jobs:
                Growth,
                Recent,
                Distance,
-          @@ -725,6 +736,9 @@ pub struct State {
+          @@ -328,6 +339,8 @@ pub enum Act {
+               /// Show all notifications of a sender, or only the newest again.
+               Unfold(String),
+               NotesClear,
+          +    NewsCheck,
+          +    NewsClear,
+               CopyCode,
+               Day(Date),
+               Forecast(usize),
+          @@ -725,6 +738,11 @@ pub struct State {
                pub forecast: usize,
                pub towns: Vec<Town>,
                pub events: Vec<Event>,
-          +    /// Nothing until the first answer, and the sources that had nothing to read.
-          +    pub news: Option<Vec<smooth_core::news::Story>>,
+          +    /// The stories that wait to be read, and the sources that had nothing to read.
+          +    pub news: smooth_core::news::Inbox,
+          +    /// Whether the sources have been asked since they last changed.
+          +    pub news_checked: bool,
           +    pub news_failed: Vec<String>,
                pub own: Vec<OwnEvent>,
                pub todos: Vec<Todo>,
                pub stash: Stash,
-          @@ -926,6 +940,8 @@ impl State {
+          @@ -926,6 +944,9 @@ impl State {
                        forecast: 0,
                        towns: vec![],
                        events: vec![],
-          +            news: None,
+          +            news: Default::default(),
+          +            news_checked: false,
           +            news_failed: vec![],
                        own: vec![],
                        todos: vec![],
                        stash: Default::default(),
-          @@ -997,7 +1013,21 @@ impl State {
+          @@ -997,7 +1018,21 @@ impl State {
                        return;
                    }
                    let look = &self.cfg.look;
@@ -2122,7 +2488,7 @@ jobs:
                    let line = match look.border {
                        Border::Normal => return,
                        Border::Clear if dark => Color::WHITE.alpha(0.45),
-          @@ -1199,6 +1229,10 @@ impl State {
+          @@ -1199,6 +1234,10 @@ impl State {
                    self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
                }
                pub fn hide_on(&self, monitor: isize) -> Hide {
@@ -2427,7 +2793,7 @@ jobs:
                                text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                                secret: field == Some(Field::WifiPassword),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..92f957b 100644
+          index ee579e0..a7a5bde 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -2510,7 +2876,7 @@ jobs:
                fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
                    self.sh.measure(s, size, weight, None).0
                }
-          @@ -114,26 +140,115 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+          @@ -114,26 +140,125 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
            }
            /// How much of an upright bar the pill keeps, whatever it says and however large it is for that.
            pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
@@ -2584,6 +2950,11 @@ jobs:
           +        });
           +        f.gap(8.0);
           +        f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 400, c.text));
+          +        if st.cfg.bar.mini_music == MiniMusic::Beside {
+          +            f.gap(10.0);
+          +            // About a third of the one that is there alone.
+          +            f.add(72.0, |ui, r| ui.out.wave = Some((r.center(72.0, 16.0), music_color(st), look, false)));
+          +        }
           +        f.gap(12.0);
           +        return;
           +    }
@@ -2604,9 +2975,14 @@ jobs:
           +    };
           +    let w = f.wide(&says, 12.5, 400).ceil() + 1.0;
           +    f.gap(10.0);
+          +    // The photo of a story, in the place of the bell.
+          +    let photo = st.toast.as_ref().filter(|t| what == Pill::Toast && t.note.id >= smooth_core::news::FIRST_ID).and_then(|t| t.note.face.as_ref());
           +    f.add(18.0, |ui, r| {
           +        let r = r.center(18.0, 18.0);
-          +        ui.p.icon(glyph, r, 14.0, c.accent)
+          +        match photo.and_then(|p| st.icon(&format!("{}{}", crate::icons::FACE, p.path))) {
+          +            Some(b) => ui.p.image(&b, r, 5.0, 1.0),
+          +            None => ui.p.icon(glyph, r, 14.0, c.accent),
+          +        }
           +    });
           +    f.gap(8.0);
           +    f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 400, c.text));
@@ -2629,7 +3005,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +315,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +325,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -2637,7 +3013,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +371,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +381,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -2649,7 +3025,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -348,9 +469,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
+          @@ -348,9 +479,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
            }
            fn gauge(f: &mut Flow, v: f32, glyph: char) {
                let c = f.c;
@@ -2663,7 +3039,7 @@ jobs:
                });
            }
            /// The last `n` loads.
-          @@ -360,17 +482,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +492,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -2683,7 +3059,7 @@ jobs:
           +        ($n:literal) => {
           +            ($n, &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/weather/", $n, ".png"))[..])
           +        };
-          +    }
+               }
           +    let (name, bytes) = match s {
           +        Sky::Clear if day => file!("sun"),
           +        Sky::Clear => file!("moon"),
@@ -2697,7 +3073,7 @@ jobs:
           +    };
           +    thread_local! {
           +        static SEEN: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<Bitmap>>> = Default::default();
-               }
+          +    }
           +    SEEN.with(|seen| {
           +        if let Some(b) = seen.borrow().get(name) {
           +            return Some(b.clone());
@@ -2722,7 +3098,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,9 +773,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,9 +783,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -2747,7 +3123,7 @@ jobs:
                    Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
                    Island::Pill => return pill(f, st, ctx),
                    Island::Apps => return apps(f, st, ctx),
-          @@ -631,6 +799,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -631,6 +809,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                    Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
                    Island::Status => {
                        f.gap(6.0);
@@ -2760,7 +3136,7 @@ jobs:
                        let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                            let from = f.x;
                            // The clickable area goes under what is drawn, so reserve it first.
-          @@ -646,35 +820,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -646,35 +830,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -2815,7 +3191,7 @@ jobs:
                        if !shown.is_empty() {
                            let words = status(st);
                            chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-          @@ -683,14 +866,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -683,14 +876,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                        f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
                                    }
                                    match (s, &st.battery) {
@@ -2836,7 +3212,7 @@ jobs:
                                            let low = b.percent <= Status::LOW && !b.plugged;
                                            let number = match st.cfg.status.battery_percent {
                                                Percentage::Always => true,
-          @@ -699,7 +882,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -699,7 +892,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                            };
                                            if number {
                                                f.step(3.0);
@@ -2845,7 +3221,7 @@ jobs:
                                            }
                                        }
                                        _ => {}
-          @@ -708,9 +891,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -708,9 +901,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
@@ -2865,7 +3241,7 @@ jobs:
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -723,20 +914,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -723,20 +924,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                return lines(f, if clock { &time } else { "" }, &date);
                            }
                            if !clock {
@@ -2895,7 +3271,7 @@ jobs:
                        });
                        f.gap(6.0);
                        return;
-          @@ -745,6 +938,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -745,6 +948,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                }
                let form = match i.meter() {
                    true if f.down => Meters::Compact,
@@ -2910,7 +3286,7 @@ jobs:
                    true => st.cfg.bar.meters,
                    false => Meters::Full,
                };
-          @@ -757,6 +958,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -757,6 +968,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
@@ -2939,7 +3315,7 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1036,7 +1259,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+          @@ -1036,7 +1269,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                            _ => Drawn::Mark,
                        };
@@ -2955,7 +3331,7 @@ jobs:
                        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
                        s.alt = Act::Open(What::Menu(Menu::System));
                        s.pic = Some(START.into());
-          @@ -1181,12 +1411,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
+          @@ -1181,12 +1421,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
            const KEY: f32 = 30.0;
            const COVER: f32 = 48.0;
            
@@ -2998,7 +3374,7 @@ jobs:
                    ui.out.marquee = Some((title, t.title.clone(), style));
                } else {
                    ui.p.text(&t.title, title, style);
-          @@ -1210,15 +1467,132 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+          @@ -1210,15 +1477,181 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
                    None => (song[0], song[1].to_string()),
                };
                // A long line is written smaller before it is cut short.
@@ -3086,14 +3462,63 @@ jobs:
           +                        ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(cmd));
           +                    });
           +                }
-          +            } else if fits {
-          +                let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
-          +                let (says, w) = line(f, says);
-          +                f.add(SIGN, cover);
-          +                words(f, says, w);
           +            } else {
-          +                side(f, SIGN);
-          +                f.add(SIGN, cover);
+          +                let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
+          +                let (place, look, col) = (st.cfg.pill.visualizer_place, st.cfg.pill.visualizer, music_color(st));
+          +                // At the very shortest there is only room for the cover.
+          +                let dances = want >= 51.0;
+          +                if dances && place == VisualPlace::Behind {
+          +                    f.add(0.0, |ui, _| {
+          +                        let a = ui.p.area();
+          +                        ui.out.wave = Some((rect(10.0, 5.0, a.w - 20.0, a.h - 10.0), col, look, true));
+          +                    });
+          +                }
+          +                let (pad, size) = match want {
+          +                    w if w < 70.0 => (4.0, 18.0),
+          +                    w if w < 80.0 => (6.0, 22.0),
+          +                    _ => (10.0, 26.0),
+          +                };
+          +                let picture = |ui: &mut Ui, r: Rect| {
+          +                    let r = r.center(size, size);
+          +                    match &st.cover {
+          +                        Some(k) => ui.p.image(&k.1, r, 7.0, 1.0),
+          +                        None => ui.picture(&IconRef::App(t.app.clone()), r),
+          +                    }
+          +                };
+          +                // What is left beside the cover.
+          +                let rest = want - 2.0 * pad - size - 6.0;
+          +                if !dances || place == VisualPlace::Behind {
+          +                    if fits {
+          +                        let (says, w) = line(f, says);
+          +                        f.add(SIGN, cover);
+          +                        words(f, says, w);
+          +                    } else {
+          +                        side(f, SIGN);
+          +                        f.add(SIGN, cover);
+          +                    }
+          +                } else if place == VisualPlace::Below && want >= 100.0 {
+          +                    f.gap(pad);
+          +                    f.add(size, picture);
+          +                    f.gap(6.0);
+          +                    f.add(rest, |ui, r| {
+          +                        words_in(ui, st, &says, rect(r.x, 4.0, r.w, 18.0), 12.5, 400, c.text);
+          +                        ui.out.wave = Some((rect(r.x, 24.0, r.w, 16.0), col, look, false));
+          +                    });
+          +                    f.gap(pad);
+          +                } else {
+          +                    // The words come in where there is room for them and a visualizer of the usual width.
+          +                    let text = rest - 36.0 - 8.0;
+          +                    let (text, wave) = if text >= 36.0 { (Some(text), 36.0) } else { (None, rest) };
+          +                    f.gap(pad);
+          +                    f.add(size, picture);
+          +                    if let Some(w) = text {
+          +                        f.gap(8.0);
+          +                        f.add(w, |ui, r| words_in(ui, st, &says, r, 12.5, 400, c.text));
+          +                    }
+          +                    f.gap(6.0);
+          +                    f.add(wave, |ui, r| ui.out.wave = Some((r.center(wave, 24.0), col, look, false)));
+          +                    f.gap(pad);
+          +                }
           +            }
           +        }
           +        Pill::Toast if st.toast.is_some() && fits => {
@@ -3134,7 +3559,7 @@ jobs:
                    says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
                    below.x.ceil()
                } else {
-          @@ -1235,20 +1609,21 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1235,20 +1668,21 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
@@ -3160,7 +3585,7 @@ jobs:
                            f.gap(20.0);
                        }
                    },
-          @@ -1269,18 +1644,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1269,18 +1703,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                            _ if waits => plural(n, "agent waits for you", "agents wait for you"),
                            _ => plural(n, "agent at work", "agents at work"),
                        };
@@ -3195,7 +3620,7 @@ jobs:
                        if st.cfg.pill.progress && t.duration > 0.0 {
                            f.add(0.0, |ui, _| {
                                // Along the straight part of the edge.
-          @@ -1299,16 +1686,22 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1299,16 +1745,22 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                            }
                        });
                        f.gap(10.0);
@@ -3223,7 +3648,7 @@ jobs:
                            f.gap(16.0);
                            return;
                        };
-          @@ -1316,7 +1709,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1316,7 +1768,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        let room = keys.width - COVER;
                        let left = room - 3.0 * KEY - 14.0;
                        let step = if left >= 84.0 {
@@ -3236,7 +3661,7 @@ jobs:
                            f.gap(6.0);
                            KEY
                        } else {
-          @@ -1386,10 +1783,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1386,10 +1842,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        f.gap(13.0);
                        let body = n.body.replace('\n', " · ");
                        let site = n.source.as_ref().map_or(0.0, |s| (f.sh.measure(s, 11.5, 400, None).0 + 10.0).min(165.0));
@@ -3252,7 +3677,7 @@ jobs:
                        });
                        f.gap(8.0);
                        if let Some(p) = file {
-          @@ -1422,9 +1821,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1422,9 +1880,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        });
                        f.gap(11.0);
                        let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
@@ -3264,7 +3689,7 @@ jobs:
                            ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
                        });
                        f.gap(20.0);
-          @@ -1480,12 +1879,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1480,12 +1938,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        f.gap(16.0);
                        f.icon(g::CALENDAR, 15.0, c.accent);
                        f.gap(10.0);
@@ -3281,7 +3706,7 @@ jobs:
                            f.gap(10.0);
                            f.add(w, |ui, r| {
                                ui.button(r.center(w, 28.0), None, tr("Join"), Kind::Primary, Act::Join(link.clone()));
-          @@ -1513,7 +1913,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1513,7 +1972,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -3290,7 +3715,7 @@ jobs:
                            f.gap(1.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(9.0);
-          @@ -1558,7 +1958,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1558,7 +2017,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                            });
                        }
                        f.gap(6.0);
@@ -3299,7 +3724,7 @@ jobs:
                        f.gap(9.0);
                    }
                    Pill::Timer => {
-          @@ -1629,13 +2029,14 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
+          @@ -1629,13 +2088,14 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
            /// What has changed, in the middle of the pill.
            fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
                let c = f.c;
@@ -3316,7 +3741,7 @@ jobs:
                if more > 0.0 {
                    f.gap(8.0);
                    f.text(how, 12.5, 400, c.dim);
-          @@ -1645,14 +2046,14 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
+          @@ -1645,14 +2105,14 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
            /// A line that shows how much, and the number.
            fn level(f: &mut Flow, v: f32, wide: f32) {
                let c = f.c;
@@ -3334,7 +3759,7 @@ jobs:
            }
            
           diff --git a/crates/shell/src/views/home.rs b/crates/shell/src/views/home.rs
-          index d4e917d..8232565 100644
+          index d4e917d..41eddf9 100644
           --- a/crates/shell/src/views/home.rs
           +++ b/crates/shell/src/views/home.rs
           @@ -21,7 +21,7 @@ const EVENTS: usize = 4;
@@ -3354,49 +3779,77 @@ jobs:
                                    Tab::Lyrics => (tr("Lyrics"), 0),
                                };
                                (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
-          @@ -201,6 +202,13 @@ pub fn draw(ui: &mut Ui) {
+          @@ -201,9 +202,32 @@ pub fn draw(ui: &mut Ui) {
                                ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                            }
                            Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
-          +                Tab::News if st.cfg.feeds.news.is_empty() => {
-          +                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::GLOBE, tr("No sources yet"), tr("Add a website or an RSS feed"));
+          +                Tab::News => {
+          +                    let none = st.cfg.feeds.news.is_empty();
+          +                    let (title, sub) = if none {
+          +                        (tr("No sources yet"), tr("Add a website or an RSS feed"))
+          +                    } else if st.news_checked {
+          +                        (tr("All read"), tr("New stories show up here"))
+          +                    } else {
+          +                        (tr("Getting the news"), "")
+          +                    };
+          +                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::GLOBE, title, sub);
           +                    let b = rect(list.cx() - 80.0, list.bottom() - 36.0, 160.0, 32.0);
-          +                    ui.button(b, None, tr("Add a source"), Kind::Normal, Act::Open(What::Settings(Page::Home)));
+          +                    if none {
+          +                        ui.button(b, None, tr("Add a source"), Kind::Normal, Act::Open(What::Settings(Page::Home)));
+          +                    } else {
+          +                        ui.button(b, None, tr("Check now"), Kind::Normal, Act::NewsCheck);
+          +                    }
           +                }
-          +                Tab::News if st.news.is_none() => ui.empty(list, g::GLOBE, tr("Getting the news"), ""),
-          +                Tab::News => ui.empty(list, g::GLOBE, tr("No news to show"), tr("Check your sources in Settings")),
                            Tab::Lyrics => no_words(ui, list),
                        }
                    } else {
-          @@ -449,6 +457,7 @@ fn rows(st: &State, t: Tab) -> usize {
+          +            if on == Tab::News {
+          +                let [check, clear] = list.cut_bottom(28.0).center(list.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
+          +                ui.button(check, None, tr("Check now"), Kind::Quiet, Act::NewsCheck);
+          +                ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::NewsClear);
+          +                list.cut_bottom(6.0);
+          +            }
+                       let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
+                       ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+                   }
+          @@ -449,6 +473,7 @@ fn rows(st: &State, t: Tab) -> usize {
                    Tab::Todo => st.todos.len(),
                    Tab::Lyrics => st.lyrics.as_ref().map_or(0, |l| l.len()),
                    Tab::Notes => st.note_rows().len(),
-          +        Tab::News => st.news.as_ref().map_or(0, |n| n.len()),
+          +        Tab::News => st.news.items.len(),
                }
            }
            fn row_height(t: Tab) -> f32 {
-          @@ -456,6 +465,7 @@ fn row_height(t: Tab) -> f32 {
+          @@ -456,6 +481,7 @@ fn row_height(t: Tab) -> f32 {
                    Tab::Stash => 46.0,
                    Tab::Todo => 36.0,
                    Tab::Notes => 62.0,
-          +        Tab::News => 58.0,
+          +        Tab::News => 62.0,
                    Tab::Lyrics => 34.0,
                }
            }
-          @@ -523,6 +533,17 @@ pub fn body(ui: &mut Ui) {
+          @@ -523,6 +549,26 @@ pub fn body(ui: &mut Ui) {
                            ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
                        }
                    }
           +        Tab::News => {
-          +            for story in st.news.iter().flatten() {
+          +            for story in &st.news.items {
           +                let r = a.cut_top(h);
-          +                let s = ui.spot(r.inset(0.0, 1.0), &story.title, 10.0, Act::Url(story.link.clone()));
+          +                let s = ui.spot(r.inset(0.0, 1.0), &story.title, 10.0, Act::NoteOpen(story.id));
           +                s.detail = story.source.clone();
-          +                let r = r.inset(10.0, 0.0);
-          +                ui.p.text(&story.title, rect(r.x, r.y + 5.0, r.w, 34.0), smooth_compose::TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.text, wrap: true });
-          +                let from = if story.at > 0 { format!("{} · {}", story.source, ago(st, story.at)) } else { story.source.clone() };
-          +                ui.text(&from, rect(r.x, r.y + 39.0, r.w, 15.0), 11.0, 400, c.dim);
+          +                let mut r = r.inset(6.0, 0.0);
+          +                let tile = r.cut_left(50.0).center(50.0, 50.0);
+          +                match st.icon(&format!("{}{}", crate::icons::FACE, story.picture)).filter(|_| !story.picture.is_empty()) {
+          +                    Some(b) => ui.p.image(&b, tile, 9.0, 1.0),
+          +                    None => {
+          +                        ui.plate(tile, 9.0, c.card);
+          +                        ui.p.icon(g::GLOBE, tile, 18.0, c.dim);
+          +                    }
+          +                }
+          +                r.cut_left(10.0);
+          +                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(story.id));
+          +                ui.p.text(&story.title, rect(r.x, r.y + 6.0, r.w, 34.0), smooth_compose::TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.text, wrap: true });
+          +                ui.text(&format!("{} · {}", story.source, ago(st, story.at)), rect(r.x, r.y + 43.0, r.w, 15.0), 11.0, 400, c.dim);
           +            }
           +        }
                    Tab::Lyrics => {
@@ -3471,7 +3924,7 @@ jobs:
                    What::Island(i) => bar::size(st, sh, ctx, *i),
                    What::Home => home::size(st, ctx),
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..930682f 100644
+          index 5ef7dd4..069d2ee 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
@@ -3523,15 +3976,16 @@ jobs:
                        "pill.progress",
                        "pill.player",
                        "pill.lyrics",
-          @@ -440,6 +457,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -440,6 +457,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "home.todo",
                        "home.notifications",
                        "home.calendar",
           +            "home.news",
+          +            "feeds.news_every",
                        "home.focus_minutes",
                        "home.break_minutes",
                        "home.timers",
-          @@ -509,6 +527,7 @@ fn page_rows(l: &mut List, p: Page) {
+          @@ -509,6 +528,7 @@ fn page_rows(l: &mut List, p: Page) {
                    Page::General => general(l),
                    Page::Look => look(l),
                    Page::Bar => bar(l),
@@ -3539,7 +3993,7 @@ jobs:
                    Page::Islands => islands(l),
                    Page::Apps => apps(l),
                    Page::Home => home(l),
-          @@ -577,9 +596,9 @@ fn look(l: &mut List) {
+          @@ -577,9 +597,9 @@ fn look(l: &mut List) {
                        l.pick(
                            tr("Background"),
                            tr("Live blurs what is behind; wallpaper costs less"),
@@ -3551,7 +4005,7 @@ jobs:
                            l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
                        }
                    } else {
-          @@ -654,6 +673,40 @@ fn hiding_note(l: &mut List, now: Hide) {
+          @@ -654,6 +674,40 @@ fn hiding_note(l: &mut List, now: Hide) {
                }
            }
            
@@ -3585,14 +4039,14 @@ jobs:
           +    ] {
           +        l.switch(name, "", cfg.bar.mini_shows(m), Act::Set(Rc::new(move |c: &mut Config| c.bar.toggle_mini(m))));
           +    }
-          +    l.pick(tr("While something plays"), "", picks!(cfg.bar.mini_music, bar.mini_music; tr("Song") => MiniMusic::Info, tr("Song and visualizer") => MiniMusic::Behind, tr("Visualizer only") => MiniMusic::Visualizer));
+          +    l.pick(tr("While something plays"), "", picks!(cfg.bar.mini_music, bar.mini_music; tr("Song") => MiniMusic::Info, tr("Visualizer behind song") => MiniMusic::Behind, tr("Visualizer next to song") => MiniMusic::Beside, tr("Visualizer only") => MiniMusic::Visualizer));
           +    l.note(tr("Notifications and codes show even with the pill off."));
           +}
           +
            fn bar(l: &mut List) {
                let st = l.ui.st;
                let cfg = &st.cfg;
-          @@ -698,8 +751,30 @@ fn bar(l: &mut List) {
+          @@ -698,8 +752,30 @@ fn bar(l: &mut List) {
                l.pick(
                    tr("Background behind the bar"),
                    tr("One strip of glass from side to side"),
@@ -3624,7 +4078,7 @@ jobs:
                l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
                l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
                if !cfg.bar.edge.upright() {
-          @@ -760,6 +835,19 @@ fn islands(l: &mut List) {
+          @@ -760,6 +836,19 @@ fn islands(l: &mut List) {
                            l.pick(island_name(i), sub, &places)
                        }
                    }
@@ -3644,7 +4098,7 @@ jobs:
                    if i == Island::Disk && now.is_some() {
                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
                        // Known since the island measures them.
-          @@ -888,6 +976,11 @@ fn pill(l: &mut List) {
+          @@ -888,6 +977,11 @@ fn pill(l: &mut List) {
                    AtRest::Weather if cfg.weather.town.is_none() => l.button(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Choose"), Act::Open(What::Settings(Page::Feeds))),
                    _ => {}
                }
@@ -3656,7 +4110,7 @@ jobs:
                l.toggle(tr("Music"), tr("What plays is listed below, so that you can leave it out"), cfg.pill.music, |c| c.pill.music ^= true);
                if cfg.pill.music {
                    let mut all: Vec<&String> = cfg.pill.quiet.iter().chain(st.players.iter().map(|p| &p.app)).collect();
-          @@ -902,6 +995,8 @@ fn pill(l: &mut List) {
+          @@ -902,6 +996,8 @@ fn pill(l: &mut List) {
                }
                if cfg.pill.music {
                    l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
@@ -3665,15 +4119,17 @@ jobs:
                    l.toggle(tr("How far the song is"), tr("A thin line at the bottom of the pill"), cfg.pill.progress, |c| c.pill.progress ^= true);
                    l.toggle(tr("The player on its own"), tr("A click on the music opens only the player instead of all of Home"), cfg.pill.player, |c| c.pill.player ^= true);
                    l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
-          @@ -990,6 +1085,26 @@ fn home(l: &mut List) {
+          @@ -990,6 +1086,28 @@ fn home(l: &mut List) {
                l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
                l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
                l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
           +    l.toggle(tr("News"), tr("Headlines from websites and RSS feeds you add"), cfg.home.news, |c| c.home.news ^= true);
           +    if cfg.home.news {
           +        l.section(tr("News sources"));
+          +        l.pick(tr("Check for news"), tr("As they arrive looks every minute and uses more data"), picks!(cfg.feeds.news_every, feeds.news_every; tr("As they arrive") => 1, "5 min" => 5, "15 min" => 15, "30 min" => 30, "1 h" => 60));
+          +        l.button(tr("Look now"), tr("Without waiting for the next time"), tr("Check now"), Act::NewsCheck);
           +        for (i, u) in cfg.feeds.news.iter().enumerate() {
-          +            let about = if st.news_failed.contains(u) { tr("No feed could be read at this address") } else { tr("Refreshes every half hour") };
+          +            let about = if st.news_failed.contains(u) { tr("No feed could be read at this address") } else { tr("Watched for new stories") };
           +            let shown: String = u.trim_start_matches("https://").chars().take(48).collect();
           +            l.button(
           +                &shown,
@@ -3692,7 +4148,7 @@ jobs:
                l.section(tr("Timer and focus"));
                l.toggle(tr("Ring when the time is up"), "", cfg.home.ring, |c| c.home.ring ^= true);
                l.pick(tr("Quick timers"), tr("Minutes"), picks!(cfg.home.timers, home.timers; "3 · 10" => [3, 10], "5 · 15" => [5, 15], "10 · 30" => [10, 30], "20 · 60" => [20, 60]));
-          @@ -1062,6 +1177,7 @@ fn search(l: &mut List) {
+          @@ -1062,6 +1180,7 @@ fn search(l: &mut List) {
                if cfg.general.win_key {
                    buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
                }
@@ -3700,7 +4156,7 @@ jobs:
                l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
                l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
                // Floating panels are at their buttons, and so is Start then.
-          @@ -1070,7 +1186,7 @@ fn search(l: &mut List) {
+          @@ -1070,7 +1189,7 @@ fn search(l: &mut List) {
                let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
                let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
                l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
@@ -3709,7 +4165,7 @@ jobs:
                l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
                if cfg.search.pinned {
                    l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
-          @@ -1353,6 +1469,7 @@ fn privacy(l: &mut List) {
+          @@ -1353,6 +1472,7 @@ fn privacy(l: &mut List) {
                );
                l.section(tr("What goes online"));
                l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
@@ -3717,7 +4173,7 @@ jobs:
                l.note(tr("Lyrics come from lrclib.net, also only if you switch them on. It is told the title and the artist of each song, once."));
                l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
                l.button(tr("Settings in a file"), tr("For another PC or to be safe. The addresses of your calendars are in it too"), tr("Save…"), Act::KeepSettings);
-          @@ -1457,6 +1574,7 @@ mod tests {
+          @@ -1457,6 +1577,7 @@ mod tests {
                        "weather.town",
                        "feeds.github",
                        "feeds.calendars",
