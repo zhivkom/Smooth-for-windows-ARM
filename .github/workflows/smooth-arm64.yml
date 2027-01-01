@@ -41,13 +41,17 @@ jobs:
         run: |
           git apply --verbose <<'WEATHER_PATCH'
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..acce900 100644
+          index 7a0c139..b174713 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
-          @@ -99,6 +99,14 @@ choice!(
+          @@ -99,6 +99,18 @@ choice!(
                /// What the island of the graphics card tells.
                GpuShows { Load, Memory, Temperature }
            );
+          +choice!(
+          +    /// How large the Start button is.
+          +    StartMark { Normal, Small, Large, Huge }
+          +);
           +choice!(
           +    /// How large the window of the settings is.
           +    WindowSize { Normal, Large, Huge }
@@ -59,7 +63,7 @@ jobs:
            choice!(
                /// How much the meters say: all, a ring with one number, or only the number.
                Meters { Full, Compact, Number }
-          @@ -132,7 +140,7 @@ choice!(
+          @@ -132,7 +144,7 @@ choice!(
                /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
                DateShows { Day, Windows, Full, Off }
            );
@@ -68,7 +72,7 @@ jobs:
            choice!(
                /// The thin line around the glass.
                Border { Normal, Clear, Off }
-          @@ -174,7 +182,7 @@ choice!(
+          @@ -174,7 +186,7 @@ choice!(
                /// What the Start button looks like. `Picture`: the one chosen for it under `icons`.
                StartButton { Smooth, Squares, Picture, Hidden }
            );
@@ -77,7 +81,7 @@ jobs:
            choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant, Startpage, Ecosia, Kagi, Own });
            
            impl Engine {
-          @@ -220,6 +228,7 @@ pub enum Island {
+          @@ -220,6 +232,7 @@ pub enum Island {
                Gpu,
                Disk,
                Network,
@@ -85,7 +89,7 @@ jobs:
                Ai,
                Github,
                ScreenTime,
-          @@ -239,6 +248,7 @@ impl Island {
+          @@ -239,6 +252,7 @@ impl Island {
                    Island::Gpu,
                    Island::Disk,
                    Island::Network,
@@ -93,7 +97,7 @@ jobs:
                    Island::Ai,
                    Island::Github,
                    Island::ScreenTime,
-          @@ -524,6 +534,23 @@ pub struct Bar {
+          @@ -524,6 +538,29 @@ pub struct Bar {
                /// Show a window whole while pointing at its preview.
                pub peek: bool,
                pub meters: Meters,
@@ -110,14 +114,20 @@ jobs:
           +    pub covered: bool,
           +    #[serde(skip)]
           +    pub unfolded: bool,
+          +    /// For how many looks in a row the pointer has been away from the unfolded bar.
           +    #[serde(skip)]
-          +    pub front: isize,
+          +    pub away: u8,
+          +    /// Where the mouse and which window were when a finger unfolded the bar.
+          +    #[serde(skip)]
+          +    pub touch_mark: Option<((i32, i32), isize)>,
+          +    /// How large the Start button is next to the app icons.
+          +    pub start_mark: StartMark,
           +    /// How much longer than it needs to be an island is, by its name.
           +    pub lengths: BTreeMap<String, f32>,
                pub disk: DiskShows,
                /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
                pub drive: String,
-          @@ -639,6 +666,17 @@ impl Bar {
+          @@ -639,6 +676,21 @@ impl Bar {
                pub fn islands(&self) -> impl Iterator<Item = Island> + '_ {
                    Self::ZONES.into_iter().flat_map(|z| self.row(z).iter().copied())
                }
@@ -128,14 +138,18 @@ jobs:
           +    pub fn set_length(&mut self, i: Island, l: f32) {
           +        self.lengths.insert(format!("{i:?}"), l);
           +    }
+          +    /// Does the bar fold to a thin strip whenever the pointer is elsewhere?
+          +    pub fn folds(&self) -> bool {
+          +        (self.minimized || self.auto_minimize && self.covered) && !self.edge.upright()
+          +    }
           +    /// An upright bar is narrow already, so only a lying one can be minimized.
           +    pub fn is_minimized(&self) -> bool {
-          +        (self.minimized || self.auto_minimize && self.covered && !self.unfolded) && !self.edge.upright()
+          +        self.folds() && !self.unfolded
           +    }
                /// Which row an island is in, if it is on the bar at all.
                pub fn zone(&self, i: Island) -> Option<Zone> {
                    Self::ZONES.into_iter().find(|z| self.row(*z).contains(&i))
-          @@ -1164,6 +1202,15 @@ impl Default for Bar {
+          @@ -1164,6 +1216,17 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -146,7 +160,9 @@ jobs:
           +            settings_size: WindowSize::Normal,
           +            covered: false,
           +            unfolded: false,
-          +            front: 0,
+          +            away: 0,
+          +            touch_mark: None,
+          +            start_mark: StartMark::Normal,
           +            lengths: BTreeMap::new(),
                        disk: DiskShows::Free,
                        drive: String::new(),
@@ -171,10 +187,27 @@ jobs:
                if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
                    return true;
           diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-          index e4a0142..696daef 100644
+          index e4a0142..95240b0 100644
           --- a/crates/shell/src/app.rs
           +++ b/crates/shell/src/app.rs
-          @@ -2023,7 +2023,7 @@ impl App {
+          @@ -95,6 +95,8 @@ pub enum Tick {
+               Banner,
+               /// What is being dragged hangs straight again.
+               Level,
+          +    /// Is the pointer on a bar that folds?
+          +    Fold,
+               /// A list has stopped, so readers of the screen can be told where everything is now.
+               Rested,
+               /// Icons that blinked may have stopped.
+          @@ -981,6 +983,7 @@ impl App {
+                           }
+                       }
+                       Tick::Level => self.level(),
+          +            Tick::Fold => self.fold_watch(),
+                       Tick::Rested => crate::uia::publish(self),
+                       Tick::Windows => {
+                           self.windows();
+          @@ -2023,7 +2026,7 @@ impl App {
                    !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
                }
                fn wallpaper_glass(&self) -> bool {
@@ -183,7 +216,7 @@ jobs:
                }
                pub fn restyle(&mut self) {
                    let solid = self.solid();
-          @@ -2293,7 +2293,7 @@ impl App {
+          @@ -2293,7 +2296,7 @@ impl App {
                    // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
                    // too, to leave the window in front its buttons.
                    let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
@@ -192,7 +225,16 @@ jobs:
                    let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
                    for s in &mut self.screens {
                        s.reserve(&self.st, on && self.st.hide_on(s.m.id) == Hide::Never);
-          @@ -2488,6 +2488,23 @@ impl App {
+          @@ -2476,7 +2479,7 @@ impl App {
+                   self.reached.clear();
+                   for s in &self.screens {
+                       let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
+          -            if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
+          +            if !self.st.cfg.bar.folds() && self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
+                           self.reached.push(s.m.id);
+                       }
+                       // What is in front on that screen decides, not only what has the keyboard.
+          @@ -2488,6 +2491,21 @@ impl App {
                            covered.push(s.m.id);
                        }
                    }
@@ -201,22 +243,56 @@ jobs:
           +            let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id)?.hwnd;
           +            wins::maximized(top, s.m.id).then_some(top)
           +        });
-          +        let was = self.st.cfg.bar.is_minimized();
-          +        let bar = &mut self.st.cfg.bar;
-          +        // Opening the full bar holds until another app is in front, or this one is no longer maximized.
-          +        if bar.front != front_max.unwrap_or(0) {
-          +            bar.front = front_max.unwrap_or(0);
-          +            bar.unfolded = false;
-          +        }
-          +        bar.covered = front_max.is_some();
-          +        if self.st.cfg.bar.is_minimized() != was {
+          +        let was = self.st.cfg.bar.folds();
+          +        self.st.cfg.bar.covered = front_max.is_some();
+          +        if self.st.cfg.bar.folds() != was {
+          +            self.st.cfg.bar.unfolded = false;
           +            self.reserve();
           +            self.dirty = u32::MAX;
+          +        }
+          +        if self.st.cfg.bar.folds() && !self.waiting(Tick::Fold) {
+          +            self.after(Tick::Fold, 120);
           +        }
                    for s in &mut self.screens {
                        // What is full screen has no bar next to it.
                        let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
-          @@ -2824,7 +2841,7 @@ impl App {
+          @@ -2604,6 +2622,35 @@ impl App {
+                       _ => util::cursor(),
+                   }
+               }
+          +    /// Open a folded bar while the pointer or a finger is on it, and fold it again a moment after.
+          +    fn fold_watch(&mut self) {
+          +        if !self.st.cfg.bar.folds() {
+          +            self.st.cfg.bar.unfolded = false;
+          +            return;
+          +        }
+          +        let was = self.st.cfg.bar.unfolded;
+          +        let reach = if was { self.st.cfg.bar.distance + crate::views::bar::PILL_H + 12.0 } else { crate::views::bar::THIN };
+          +        let near = self.screens.iter().any(|s| s.side == Side::Here && self.depth(s).is_some_and(|d| (d as f32) < reach * s.scale));
+          +        let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
+          +        let touching = self.touched.is_some_and(|(_, when)| when.elapsed() < crate::input::RESTS);
+          +        let here = (util::cursor(), wins::foreground());
+          +        let bar = &mut self.st.cfg.bar;
+          +        if near {
+          +            (bar.unfolded, bar.away) = (true, 0);
+          +            bar.touch_mark = touching.then_some(here);
+          +        } else if was && !busy {
+          +            // A finger leaves no pointer behind: it stays open until the mouse moves or another window is touched.
+          +            if bar.touch_mark != Some(here) {
+          +                bar.touch_mark = None;
+          +                bar.away = bar.away.saturating_add(1);
+          +                bar.unfolded = bar.away < 4;
+          +            }
+          +        }
+          +        if self.st.cfg.bar.unfolded != was {
+          +            self.dirty = u32::MAX;
+          +        }
+          +        self.later(Tick::Fold, 120);
+          +    }
+               /// How far the pointer is from the edge the bar is at, if it is on that screen.
+               pub fn depth(&self, s: &Overlay) -> Option<i32> {
+                   let (x, y) = self.pointer();
+          @@ -2824,7 +2871,7 @@ impl App {
                            }
                        }
                        What::Update if self.st.update.release.is_none() => self.look_for_update(),
@@ -226,12 +302,22 @@ jobs:
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
           diff --git a/crates/shell/src/layout.rs b/crates/shell/src/layout.rs
-          index ab4c66f..1d5dbb0 100644
+          index ab4c66f..b5998a1 100644
           --- a/crates/shell/src/layout.rs
           +++ b/crates/shell/src/layout.rs
-          @@ -13,6 +13,9 @@ pub const GAP: f32 = 8.0;
+          @@ -12,7 +12,19 @@ pub const GAP: f32 = 8.0;
+           /// How far panels stay from the edges of the screen at least.
            const MARGIN: f32 = 8.0;
            /// How deep the strip is that is kept free for the bar.
+          +pub fn kept(st: &State) -> f32 {
+          +    // A bar that folds keeps only the thin strip free and opens over the windows, so that they do not jump.
+          +    if st.cfg.bar.folds() {
+          +        bar::THIN
+          +    } else {
+          +        strip(st)
+          +    }
+          +}
+          +/// How deep the strip is that the bar takes up right now.
            pub fn strip(st: &State) -> f32 {
           +    if st.cfg.bar.is_minimized() {
           +        return bar::THIN;
@@ -239,7 +325,7 @@ jobs:
                st.cfg.bar.distance + bar::PILL_H + 4.0
            }
            
-          @@ -23,6 +26,9 @@ pub fn more_apps(st: &State, sh: &Shared, mut ctx: Ctx) -> bool {
+          @@ -23,6 +35,9 @@ pub fn more_apps(st: &State, sh: &Shared, mut ctx: Ctx) -> bool {
            }
            /// How far the islands move towards the edge to lie in the middle of the strip, when that is one piece of glass.
            pub fn sink(st: &State) -> f32 {
@@ -249,7 +335,7 @@ jobs:
                ((st.cfg.bar.distance - 4.0) / 2.0).round()
            }
            
-          @@ -37,9 +43,16 @@ pub fn mirrored(st: &State) -> bool {
+          @@ -37,9 +52,16 @@ pub fn mirrored(st: &State) -> bool {
            /// upright bar there is room enough without that.
            pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
                let bar = &st.cfg.bar;
@@ -267,7 +353,7 @@ jobs:
                let at = |i: Island| order.iter().position(|o| *o == i).unwrap_or(0);
                let from_pill = |i: Island| at(i).abs_diff(at(Island::Pill));
                let long = |ctx: Ctx, i: Island| match i {
-          @@ -50,7 +63,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -50,7 +72,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                // Keep the user's position in the order even when all favourite apps are closed.
                items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
                // A panel that grows out of the pill brings it back while it is open.
@@ -276,7 +362,7 @@ jobs:
                    items.retain(|i| i.kind != Island::Pill);
                }
                // The apps take what the others leave.
-          @@ -74,14 +87,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -74,14 +96,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
                    i.w = long(*ctx, Island::Apps);
                }
@@ -294,7 +380,7 @@ jobs:
                        _ => match at(i).cmp(&at(Island::Pill)) {
                            Ordering::Less => 1.0,
                            Ordering::Equal => 0.5,
-          @@ -91,14 +104,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -91,14 +113,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                    placed = grow(&placed, i, s.0, hold, width, GAP, margin);
                }
                let place = |p: Placed<Island>| {
@@ -316,15 +402,33 @@ jobs:
                let mut out: Vec<_> = placed.into_iter().map(place).collect();
                if edge.upright() && !st.pill_away(ctx.monitor) {
           diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-          index c4e9e15..bc10a56 100644
+          index c4e9e15..5c2ef69 100644
           --- a/crates/shell/src/overlay.rs
           +++ b/crates/shell/src/overlay.rs
+          @@ -455,7 +455,7 @@ impl Overlay {
+                       self.forget_strip();
+                       return;
+                   }
+          -        let deep = (layout::strip(st) * self.scale).round() as i32;
+          +        let deep = (layout::kept(st) * self.scale).round() as i32;
+                   self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, deep);
+               }
+               /// Reserve the strip again if Explorer dropped it from this screen's work area. As a new one, since the old one may still
+          @@ -465,7 +465,7 @@ impl Overlay {
+                   if self.strip.is_none() || !smooth_platform::taskbar::calm(Duration::from_secs(1)) {
+                       return;
+                   }
+          -        let deep = (layout::strip(st) * self.scale).round() as i32;
+          +        let deep = (layout::kept(st) * self.scale).round() as i32;
+                   let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
+                   if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, deep)) {
+                       self.strip = None;
           @@ -474,7 +474,7 @@ impl Overlay {
                }
                /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
                pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
           -        let r = strip_rect(&self.m, self.edge, ((st.cfg.bar.distance + views::bar::PILL_H) * self.scale).round() as i32);
-          +        let r = strip_rect(&self.m, self.edge, ((if st.cfg.bar.is_minimized() { views::bar::THIN } else { st.cfg.bar.distance + views::bar::PILL_H }) * self.scale).round() as i32);
+          +        let r = strip_rect(&self.m, self.edge, ((if st.cfg.bar.folds() { views::bar::THIN } else { st.cfg.bar.distance + views::bar::PILL_H }) * self.scale).round() as i32);
                    (r.left, r.top, r.right, r.bottom)
                }
                pub fn forget_strip(&mut self) {
@@ -393,7 +497,7 @@ jobs:
                                Drawn::Squares => (0.0, c.text),
                                _ => (s * 0.38, if (dx * dy > 0.0) != p.mirrored() { c.accent } else { c.accent.mix(c.text, 0.55) }),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..bff9ac4 100644
+          index ee579e0..e53fffe 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -407,7 +511,7 @@ jobs:
            use smooth_core::bluetooth::{rings, DeviceKind};
            use smooth_core::color::{Color, Palette};
           -use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
-          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize};
+          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize, StartMark};
            use smooth_core::date::{countdown, minutes, Date};
            use smooth_core::feeds::Sky;
            use smooth_core::i18n::{comma, pair, plural, span, tr};
@@ -428,7 +532,7 @@ jobs:
                        _ => H,
                    };
                    Flow { ui, sh, c: st.pal, x: 0.0, h, down }
-          @@ -127,13 +130,30 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+          @@ -127,13 +130,27 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
            pub fn pill_height(st: &State, monitor: isize) -> f32 {
                match st.pill(monitor) {
                    Pill::Toast => 62.0,
@@ -444,10 +548,7 @@ jobs:
           +fn handle(f: &mut Flow) {
           +    let c = f.c;
           +    f.add(180.0, |ui, r| {
-          +        let act = Act::Set(std::rc::Rc::new(|cfg: &mut smooth_core::config::Config| {
-          +            cfg.bar.minimized = false;
-          +            cfg.bar.unfolded = true;
-          +        }));
+          +        let act = Act::Set(std::rc::Rc::new(|cfg: &mut smooth_core::config::Config| cfg.bar.unfolded = true));
           +        ui.spot(r, tr("Show the full bar"), 10.0, act).alt = Act::Open(What::Menu(Menu::Bar));
           +        ui.p.fill(rect(r.cx() - 60.0, r.cy() - 2.0, 120.0, 4.0), 2.0, c.dim);
           +    });
@@ -460,7 +561,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +220,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +217,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -468,7 +569,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +276,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +273,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -480,7 +581,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -360,17 +386,43 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +383,44 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -506,7 +607,8 @@ jobs:
           +        Sky::Clear => file!("moon"),
           +        Sky::Partly if day => file!("partly"),
           +        Sky::Partly | Sky::Cloudy => file!("cloud"),
-          +        Sky::Fog => file!("fog"),
+          +        // The fog of that set is a square tile.
+          +        Sky::Fog => file!("cloud"),
           +        Sky::Rain => file!("rain"),
           +        Sky::Snow => file!("snow"),
           +        Sky::Storm => file!("storm"),
@@ -534,7 +636,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,6 +672,20 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,6 +670,20 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -555,7 +657,7 @@ jobs:
                let c = f.c;
                let day = Date::of(st.now);
                match i {
-          @@ -646,9 +712,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -646,9 +710,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -568,7 +670,7 @@ jobs:
                                f.step(5.0);
                                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                            });
-          @@ -660,7 +727,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -660,7 +725,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
                            });
                        }
@@ -577,7 +679,7 @@ jobs:
                        if !rings.is_empty() {
                            let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
                            chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
-          @@ -708,9 +775,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -708,9 +773,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
@@ -591,7 +693,7 @@ jobs:
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -757,6 +826,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -757,6 +824,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
@@ -617,7 +719,23 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1235,7 +1323,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1036,7 +1122,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+                           StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
+                           _ => Drawn::Mark,
+                       };
+          -            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
+          +            let k = match st.cfg.bar.start_mark {
+          +                StartMark::Small => 0.8,
+          +                StartMark::Normal => 1.0,
+          +                StartMark::Large => 1.2,
+          +                StartMark::Huge => 1.4,
+          +            };
+          +            let size = (icon * k).min(38.0);
+          +            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(size, size), draw, badge: None, magnify: true });
+                       let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+                       s.alt = Act::Open(What::Menu(Menu::System));
+                       s.pic = Some(START.into());
+          @@ -1235,7 +1328,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
@@ -626,7 +744,7 @@ jobs:
                            f.gap(8.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(8.0);
-          @@ -1513,7 +1601,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1513,7 +1606,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -636,7 +754,7 @@ jobs:
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(9.0);
           diff --git a/crates/shell/src/views/menu.rs b/crates/shell/src/views/menu.rs
-          index 957e5c0..b733912 100644
+          index 957e5c0..12ead53 100644
           --- a/crates/shell/src/views/menu.rs
           +++ b/crates/shell/src/views/menu.rs
           @@ -175,6 +175,14 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
@@ -644,12 +762,12 @@ jobs:
                            v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
                        }
           +            if !st.cfg.bar.edge.upright() {
-          +                let mini = st.cfg.bar.is_minimized();
+          +                let mini = st.cfg.bar.minimized;
           +                let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| {
           +                    c.bar.minimized = !mini;
-          +                    c.bar.unfolded = mini;
+          +                    c.bar.unfolded = false;
           +                }));
-          +                v.extend([i(g::ISLANDS, if mini { tr("Show the full bar") } else { tr("Minimize the bar") }, act), None]);
+          +                v.extend([i(g::ISLANDS, if mini { tr("Keep the bar full") } else { tr("Minimize the bar") }, act), None]);
           +            }
                        v.extend([
                            i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -684,7 +802,7 @@ jobs:
                }
            }
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..79986ab 100644
+          index 5ef7dd4..b58c734 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
           @@ -323,6 +323,7 @@ pub fn island_name(i: Island) -> &'static str {
@@ -695,17 +813,18 @@ jobs:
                    Island::Ai => tr("AI limits"),
                    Island::Github => "GitHub",
                    Island::ScreenTime => tr("Screen time"),
-          @@ -376,6 +377,9 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -376,6 +377,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "bar.reserve_space",
                        "bar.distance",
                        "bar.backing",
           +            "bar.minimized",
           +            "bar.auto_minimize",
           +            "bar.settings_size",
+          +            "bar.start_mark",
                        "bar.locked",
                        "bar.scrolling",
                    ],
-          @@ -577,9 +581,9 @@ fn look(l: &mut List) {
+          @@ -577,9 +582,9 @@ fn look(l: &mut List) {
                        l.pick(
                            tr("Background"),
                            tr("Live blurs what is behind; wallpaper costs less"),
@@ -717,21 +836,21 @@ jobs:
                            l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
                        }
                    } else {
-          @@ -700,6 +704,13 @@ fn bar(l: &mut List) {
+          @@ -700,6 +705,13 @@ fn bar(l: &mut List) {
                    tr("One strip of glass from side to side"),
                    picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
                );
           +    if !cfg.bar.edge.upright() {
-          +        l.toggle(tr("Minimized bar"), tr("A thin strip with the clock and status. Click the line to show the full bar."), cfg.bar.minimized, |c| c.bar.minimized ^= true);
+          +        l.toggle(tr("Minimized bar"), tr("A thin strip with the clock and status. It opens while the pointer is on it."), cfg.bar.minimized, |c| c.bar.minimized ^= true);
           +    }
           +    if !cfg.bar.edge.upright() {
-          +        l.toggle(tr("Minimize while an app is maximized"), tr("Click the line to show the full bar"), cfg.bar.auto_minimize, |c| c.bar.auto_minimize ^= true);
+          +        l.toggle(tr("Minimize while an app is maximized"), tr("It opens while the pointer is on it"), cfg.bar.auto_minimize, |c| c.bar.auto_minimize ^= true);
           +    }
           +    l.pick(tr("Settings window size"), "", picks!(cfg.bar.settings_size, bar.settings_size; tr("Normal") => WindowSize::Normal, tr("Large") => WindowSize::Large, tr("Huge") => WindowSize::Huge));
                l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
                l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
                if !cfg.bar.edge.upright() {
-          @@ -760,6 +771,19 @@ fn islands(l: &mut List) {
+          @@ -760,6 +772,19 @@ fn islands(l: &mut List) {
                            l.pick(island_name(i), sub, &places)
                        }
                    }
@@ -751,7 +870,15 @@ jobs:
                    if i == Island::Disk && now.is_some() {
                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
                        // Known since the island measures them.
-          @@ -1070,7 +1094,7 @@ fn search(l: &mut List) {
+          @@ -1062,6 +1087,7 @@ fn search(l: &mut List) {
+               if cfg.general.win_key {
+                   buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
+               }
+          +    l.pick(tr("Start button size"), "", picks!(cfg.bar.start_mark, bar.start_mark; tr("Small") => StartMark::Small, tr("Normal") => StartMark::Normal, tr("Large") => StartMark::Large, tr("Huge") => StartMark::Huge));
+               l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
+               l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
+               // Floating panels are at their buttons, and so is Start then.
+          @@ -1070,7 +1096,7 @@ fn search(l: &mut List) {
                let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
                let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
                l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
