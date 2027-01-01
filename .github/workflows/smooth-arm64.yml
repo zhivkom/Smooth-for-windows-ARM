@@ -207,7 +207,7 @@ jobs:
                    Ok(())
                }
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..00fc419 100644
+          index 7a0c139..ab408b9 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
           @@ -53,7 +53,8 @@ choice!(
@@ -456,7 +456,7 @@ jobs:
                }
            }
           +impl PillCfg {
-          +    pub const WIDTH_MIN: f32 = 260.0;
+          +    pub const WIDTH_MIN: f32 = 50.0;
           +    pub const WIDTH_MAX: f32 = 520.0;
           +}
            impl Default for PillCfg {
@@ -1711,7 +1711,7 @@ jobs:
                                text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                                secret: field == Some(Field::WifiPassword),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..e366559 100644
+          index ee579e0..92f957b 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -1773,7 +1773,28 @@ jobs:
                fn gap(&mut self, w: f32) {
                    self.x += w;
                }
-          @@ -114,26 +126,115 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+          @@ -95,6 +107,20 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
+                       ui.text(s, r.offset(0.0, -up), size, weight, col)
+                   });
+               }
+          +    /// As `sized`, with the middle of the digits in the middle of the island, where the middles of the symbols are. So
+          +    /// texts of any size stand level with them.
+          +    fn level(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
+          +        if self.down {
+          +            return self.sized(s, like, size, weight, col);
+          +        }
+          +        let w = self.wide(s, size, weight).max(self.wide(like, size, weight)).ceil() + 1.0;
+          +        let sh = self.sh;
+          +        self.add(w, |ui, r| {
+          +            // A digit is about 0.71 of the font size high and stands on the baseline.
+          +            let up = sh.baseline("0", size, weight) - 0.355 * size;
+          +            ui.text(s, r.offset(0.0, -up), size, weight, col)
+          +        });
+          +    }
+               fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
+                   self.sh.measure(s, size, weight, None).0
+               }
+          @@ -114,26 +140,115 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
            }
            /// How much of an upright bar the pill keeps, whatever it says and however large it is for that.
            pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
@@ -1892,7 +1913,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +301,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +315,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -1900,7 +1921,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +357,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +371,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -1912,7 +1933,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -348,9 +455,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
+          @@ -348,9 +469,10 @@ fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
            }
            fn gauge(f: &mut Flow, v: f32, glyph: char) {
                let c = f.c;
@@ -1926,7 +1947,7 @@ jobs:
                });
            }
            /// The last `n` loads.
-          @@ -360,17 +468,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +482,48 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -1985,7 +2006,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,9 +759,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,9 +773,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -2010,19 +2031,20 @@ jobs:
                    Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
                    Island::Pill => return pill(f, st, ctx),
                    Island::Apps => return apps(f, st, ctx),
-          @@ -631,6 +785,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -631,6 +799,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                    Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
                    Island::Status => {
                        f.gap(6.0);
-          +            // The thin bar has its own sizes, with the clock as large as the symbols.
+          +            // The thin bar has one size for all its words, the clock too, as the collapsed taskbar of Windows does.
           +            let thin = st.cfg.bar.is_minimized();
           +            let k = if thin { 1.0 } else { st.cfg.bar.status_size / 15.0 };
-          +            let clock_size = if thin { 15.0 } else { st.cfg.bar.clock_size };
-          +            let date_size = if thin { 13.0 } else { clock_size - 0.5 };
+          +            let clock_size = if thin { 12.5 } else { st.cfg.bar.clock_size };
+          +            let date_size = if thin { 12.5 } else { clock_size - 0.5 };
+          +            let (clock_weight, sign_weight) = if thin { (400, 400) } else { (600, 600) };
                        let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                            let from = f.x;
                            // The clickable area goes under what is drawn, so reserve it first.
-          @@ -646,35 +805,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -646,35 +820,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -2033,7 +2055,8 @@ jobs:
           -                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
           +                    sky_sign(f, w.sky, w.day, if f.down { 20.0 } else { sky_size(st) });
                                f.step(5.0);
-                               f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+          -                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+          +                    f.level(&degrees(st, w.temp), "", 13.0, 600, c.text);
                            });
                        }
           -            if let Some(l) = st.keyboard.layout() {
@@ -2044,7 +2067,7 @@ jobs:
                                // As wide as the widest of them, so that the clock stays where it is.
                                let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
           -                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
-          +                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5 * k, 600, c.dim);
+          +                    f.level(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5 * k, sign_weight, c.dim);
                            });
                        }
           -            let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
@@ -2076,7 +2099,7 @@ jobs:
                        if !shown.is_empty() {
                            let words = status(st);
                            chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-          @@ -683,14 +851,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -683,14 +866,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                        f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
                                    }
                                    match (s, &st.battery) {
@@ -2097,16 +2120,16 @@ jobs:
                                            let low = b.percent <= Status::LOW && !b.plugged;
                                            let number = match st.cfg.status.battery_percent {
                                                Percentage::Always => true,
-          @@ -699,7 +867,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -699,7 +882,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                            };
                                            if number {
                                                f.step(3.0);
           -                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
-          +                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 * k }, 400, c.dim);
+          +                                    f.level(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 * k }, 400, c.dim);
                                            }
                                        }
                                        _ => {}
-          @@ -708,9 +876,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -708,9 +891,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
@@ -2126,12 +2149,12 @@ jobs:
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -723,20 +899,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -723,20 +914,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                return lines(f, if clock { &time } else { "" }, &date);
                            }
                            if !clock {
           -                    return f.text(&date, 13.0, 400, c.dim);
-          +                    return f.text(&date, date_size, 400, c.dim);
+          +                    return f.level(&date, "", date_size, 400, c.dim);
                            }
           -                if st.cfg.status.two_lines && !date.is_empty() {
           -                    let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
@@ -2142,21 +2165,21 @@ jobs:
                                return f.add(w, |ui, r| {
           -                        ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
           -                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
-          +                        ui.center(&time, rect(r.x, r.cy() - 17.0, r.w, 19.0), small, 600, c.text);
-          +                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 16.0), small - 1.5, 400, c.dim);
+          +                        ui.center(&time, rect(r.x, r.cy() - 18.5, r.w, 19.0), small, 600, c.text);
+          +                        ui.center(&date, rect(r.x, r.cy() - 0.5, r.w, 16.0), small - 1.5, 400, c.dim);
                                });
                            }
                            if !date.is_empty() {
           -                    f.text(&date, 13.0, 400, c.dim);
-          +                    f.text(&date, date_size, 400, c.dim);
+          +                    f.level(&date, "", date_size, 400, c.dim);
                                f.gap(7.0);
                            }
           -                f.sized(&time, &like, 13.5, 600, c.text);
-          +                f.sized(&time, &like, clock_size, 600, c.text);
+          +                f.level(&time, &like, clock_size, clock_weight, c.text);
                        });
                        f.gap(6.0);
                        return;
-          @@ -745,6 +923,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -745,6 +938,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                }
                let form = match i.meter() {
                    true if f.down => Meters::Compact,
@@ -2171,7 +2194,7 @@ jobs:
                    true => st.cfg.bar.meters,
                    false => Meters::Full,
                };
-          @@ -757,6 +943,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -757,6 +958,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
@@ -2200,7 +2223,7 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1036,7 +1244,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+          @@ -1036,7 +1259,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                            _ => Drawn::Mark,
                        };
@@ -2216,7 +2239,7 @@ jobs:
                        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
                        s.alt = Act::Open(What::Menu(Menu::System));
                        s.pic = Some(START.into());
-          @@ -1181,12 +1396,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
+          @@ -1181,12 +1411,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
            const KEY: f32 = 30.0;
            const COVER: f32 = 48.0;
            
@@ -2259,7 +2282,7 @@ jobs:
                    ui.out.marquee = Some((title, t.title.clone(), style));
                } else {
                    ui.p.text(&t.title, title, style);
-          @@ -1210,15 +1452,39 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+          @@ -1210,15 +1467,132 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
                    None => (song[0], song[1].to_string()),
                };
                // A long line is written smaller before it is cut short.
@@ -2279,7 +2302,12 @@ jobs:
           +        free(&mut t, st, ctx);
           +        t.x
           +    };
-          +    let (want, full) = (st.cfg.pill.width, long(0.0));
+          +    let want = st.cfg.pill.width;
+          +    // Too short for all of it: a sign, and beside it one line that passes by, if there is room for that.
+          +    if want < 170.0 || long(10_000.0) > want + 0.5 {
+          +        return small(f, st, ctx, want);
+          +    }
+          +    let full = long(0.0);
           +    let cut = (full - want).max(0.0);
           +    let side = ((want - if cut > 0.0 { long(cut) } else { full }) / 2.0).max(0.0).floor();
           +    let from = f.x;
@@ -2293,6 +2321,94 @@ jobs:
           +        f.x = from + want;
           +    }
           +}
+          +/// What the pill tells when it is set shorter than its contents: down to a sign alone.
+          +fn small(f: &mut Flow, st: &State, ctx: Ctx, want: f32) {
+          +    const SIGN: f32 = 28.0;
+          +    let c = f.c;
+          +    let what = st.pill(ctx.monitor);
+          +    let from = f.x;
+          +    // What is left for words next to the sign, with room at the ends.
+          +    let room = want - SIGN - 8.0 - 22.0;
+          +    let side = |f: &mut Flow, used: f32| f.gap(((want - used) / 2.0).max(0.0).floor());
+          +    let line = |f: &mut Flow, says: String| {
+          +        let w = (f.wide(&says, 12.5, 400).ceil() + 1.0).min(room);
+          +        side(f, SIGN + 8.0 + w);
+          +        (says, w)
+          +    };
+          +    let words = |f: &mut Flow, says: String, w: f32| {
+          +        f.gap(8.0);
+          +        f.add(w, |ui, r| words_in(ui, st, &says, r, 12.5, 400, c.text));
+          +    };
+          +    let fits = room >= 30.0;
+          +    match &what {
+          +        Pill::Idle if st.cfg.pill.at_rest != AtRest::Dot && !(st.cfg.pill.at_rest == AtRest::Weather && st.weather.is_some()) && fits => {
+          +            let (says, w) = line(f, resting(st));
+          +            f.add(SIGN, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
+          +            words(f, says, w);
+          +        }
+          +        Pill::Media if st.track.is_some() => {
+          +            let Some(t) = &st.track else { return };
+          +            let cover = |ui: &mut Ui, r: Rect| {
+          +                let r = r.center(26.0, 26.0);
+          +                match &st.cover {
+          +                    Some(k) => ui.p.image(&k.1, r, 8.0, 1.0),
+          +                    None => ui.picture(&IconRef::App(t.app.clone()), r),
+          +                }
+          +            };
+          +            // The keys come up under the pointer, as many as fit.
+          +            if st.keys.is_some_and(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) {
+          +                let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+          +                let mut all = vec![(g::PREV, tr("Previous"), Cmd::Prev), (play.0, play.1, Cmd::Toggle), (g::NEXT, tr("Next"), Cmd::Next)];
+          +                if want < 100.0 {
+          +                    all = vec![(play.0, play.1, Cmd::Toggle)];
+          +                } else if st.rtl {
+          +                    all.reverse();
+          +                }
+          +                side(f, 30.0 * all.len() as f32);
+          +                for (glyph, label, cmd) in all {
+          +                    f.add(30.0, |ui, r| {
+          +                        ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(cmd));
+          +                    });
+          +                }
+          +            } else if fits {
+          +                let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
+          +                let (says, w) = line(f, says);
+          +                f.add(SIGN, cover);
+          +                words(f, says, w);
+          +            } else {
+          +                side(f, SIGN);
+          +                f.add(SIGN, cover);
+          +            }
+          +        }
+          +        Pill::Toast if st.toast.is_some() && fits => {
+          +            let Some(t @ Toast { note: n, .. }) = &st.toast else { return };
+          +            let title = if n.title.is_empty() { &n.app } else { &n.title };
+          +            let says = if n.body.is_empty() { title.clone() } else { format!("{title}: {}", n.body.replace('\n', " · ")) };
+          +            let (says, w) = line(f, says);
+          +            f.add(SIGN, |ui, r| super::note::face(ui, t, r.center(26.0, 26.0)));
+          +            words(f, says, w);
+          +        }
+          +        _ => {
+          +            // The short form that an upright bar has.
+          +            let mut t = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false, cut: 0.0, from: 0.0 };
+          +            brief(&mut t, st, st.pill(ctx.monitor));
+          +            match &st.weather {
+          +                // The weather without its number, where that does not fit.
+          +                Some(w) if t.x > want && what == Pill::Idle && st.cfg.pill.at_rest == AtRest::Weather => {
+          +                    side(f, SIGN);
+          +                    sky_sign(f, w.sky, w.day, SIGN);
+          +                }
+          +                _ => {
+          +                    side(f, t.x);
+          +                    brief(f, st, what);
+          +                }
+          +            }
+          +        }
+          +    }
+          +    if f.x - from < want {
+          +        f.x = from + want;
+          +    }
+          +}
           +/// As wide as what it says.
           +fn free(f: &mut Flow, st: &State, ctx: Ctx) {
                let now = st.pill(ctx.monitor);
@@ -2302,7 +2418,7 @@ jobs:
                    says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
                    below.x.ceil()
                } else {
-          @@ -1235,20 +1501,21 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1235,20 +1609,21 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
@@ -2328,7 +2444,7 @@ jobs:
                            f.gap(20.0);
                        }
                    },
-          @@ -1269,18 +1536,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1269,18 +1644,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                            _ if waits => plural(n, "agent waits for you", "agents wait for you"),
                            _ => plural(n, "agent at work", "agents at work"),
                        };
@@ -2363,7 +2479,7 @@ jobs:
                        if st.cfg.pill.progress && t.duration > 0.0 {
                            f.add(0.0, |ui, _| {
                                // Along the straight part of the edge.
-          @@ -1299,16 +1578,22 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1299,16 +1686,22 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                            }
                        });
                        f.gap(10.0);
@@ -2391,7 +2507,7 @@ jobs:
                            f.gap(16.0);
                            return;
                        };
-          @@ -1316,7 +1601,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1316,7 +1709,11 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        let room = keys.width - COVER;
                        let left = room - 3.0 * KEY - 14.0;
                        let step = if left >= 84.0 {
@@ -2404,7 +2520,7 @@ jobs:
                            f.gap(6.0);
                            KEY
                        } else {
-          @@ -1386,10 +1675,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1386,10 +1783,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        f.gap(13.0);
                        let body = n.body.replace('\n', " · ");
                        let site = n.source.as_ref().map_or(0.0, |s| (f.sh.measure(s, 11.5, 400, None).0 + 10.0).min(165.0));
@@ -2420,7 +2536,7 @@ jobs:
                        });
                        f.gap(8.0);
                        if let Some(p) = file {
-          @@ -1422,9 +1713,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1422,9 +1821,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        });
                        f.gap(11.0);
                        let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
@@ -2432,7 +2548,7 @@ jobs:
                            ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
                        });
                        f.gap(20.0);
-          @@ -1480,12 +1771,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1480,12 +1879,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        f.gap(16.0);
                        f.icon(g::CALENDAR, 15.0, c.accent);
                        f.gap(10.0);
@@ -2449,7 +2565,7 @@ jobs:
                            f.gap(10.0);
                            f.add(w, |ui, r| {
                                ui.button(r.center(w, 28.0), None, tr("Join"), Kind::Primary, Act::Join(link.clone()));
-          @@ -1513,7 +1805,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1513,7 +1913,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -2458,7 +2574,7 @@ jobs:
                            f.gap(1.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(9.0);
-          @@ -1558,7 +1850,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1558,7 +1958,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                            });
                        }
                        f.gap(6.0);
@@ -2467,7 +2583,7 @@ jobs:
                        f.gap(9.0);
                    }
                    Pill::Timer => {
-          @@ -1629,13 +1921,14 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
+          @@ -1629,13 +2029,14 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
            /// What has changed, in the middle of the pill.
            fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
                let c = f.c;
@@ -2484,7 +2600,7 @@ jobs:
                if more > 0.0 {
                    f.gap(8.0);
                    f.text(how, 12.5, 400, c.dim);
-          @@ -1645,14 +1938,14 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
+          @@ -1645,14 +2046,14 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
            /// A line that shows how much, and the number.
            fn level(f: &mut Flow, v: f32, wide: f32) {
                let c = f.c;
