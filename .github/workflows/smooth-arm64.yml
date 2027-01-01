@@ -41,7 +41,7 @@ jobs:
         run: |
           git apply --verbose <<'WEATHER_PATCH'
           diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 7a0c139..b174713 100644
+          index 7a0c139..65f1fec 100644
           --- a/crates/core/src/config.rs
           +++ b/crates/core/src/config.rs
           @@ -99,6 +99,18 @@ choice!(
@@ -53,8 +53,8 @@ jobs:
           +    StartMark { Normal, Small, Large, Huge }
           +);
           +choice!(
-          +    /// How large the window of the settings is.
-          +    WindowSize { Normal, Large, Huge }
+          +    /// What the minimized bar can show. The pill is what is playing, notifications and the like.
+          +    MiniItem { Clock, Date, Keyboard, Network, Sound, Battery, Bluetooth, Weather, Pill, Cpu, Memory, Gpu, Disk, Traffic }
           +);
           +choice!(
           +    /// How large the weather island draws.
@@ -97,7 +97,7 @@ jobs:
                    Island::Ai,
                    Island::Github,
                    Island::ScreenTime,
-          @@ -524,6 +538,29 @@ pub struct Bar {
+          @@ -524,6 +538,34 @@ pub struct Bar {
                /// Show a window whole while pointing at its preview.
                pub peek: bool,
                pub meters: Meters,
@@ -108,7 +108,12 @@ jobs:
           +    pub minimized: bool,
           +    /// Minimized for as long as the app in front is maximized.
           +    pub auto_minimize: bool,
-          +    pub settings_size: WindowSize,
+          +    /// How large what floats is, in percent: menus and panels, Start, and the window of the settings.
+          +    pub menu_zoom: f32,
+          +    pub start_zoom: f32,
+          +    pub window_zoom: f32,
+          +    /// What the minimized bar shows.
+          +    pub mini: Vec<MiniItem>,
           +    /// Is an app maximized right now? And has the user opened the full bar all the same? Neither is saved.
           +    #[serde(skip)]
           +    pub covered: bool,
@@ -127,7 +132,7 @@ jobs:
                pub disk: DiskShows,
                /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
                pub drive: String,
-          @@ -639,6 +676,21 @@ impl Bar {
+          @@ -639,6 +681,45 @@ impl Bar {
                pub fn islands(&self) -> impl Iterator<Item = Island> + '_ {
                    Self::ZONES.into_iter().flat_map(|z| self.row(z).iter().copied())
                }
@@ -137,6 +142,30 @@ jobs:
           +    }
           +    pub fn set_length(&mut self, i: Island, l: f32) {
           +        self.lengths.insert(format!("{i:?}"), l);
+          +    }
+          +    pub fn mini_shows(&self, m: MiniItem) -> bool {
+          +        self.mini.contains(&m)
+          +    }
+          +    pub fn toggle_mini(&mut self, m: MiniItem) {
+          +        if self.mini_shows(m) {
+          +            self.mini.retain(|x| *x != m);
+          +        } else {
+          +            self.mini.push(m);
+          +        }
+          +    }
+          +    /// The islands that the minimized bar has besides the pill and the status, in the order in which they are there.
+          +    pub fn mini_islands(&self) -> impl Iterator<Item = Island> + '_ {
+          +        [
+          +            (MiniItem::Weather, Island::Weather),
+          +            (MiniItem::Cpu, Island::Cpu),
+          +            (MiniItem::Memory, Island::Memory),
+          +            (MiniItem::Gpu, Island::Gpu),
+          +            (MiniItem::Disk, Island::Disk),
+          +            (MiniItem::Traffic, Island::Network),
+          +        ]
+          +        .into_iter()
+          +        .filter(|(m, _)| self.mini_shows(*m))
+          +        .map(|(_, i)| i)
           +    }
           +    /// Does the bar fold to a thin strip whenever the pointer is elsewhere?
           +    pub fn folds(&self) -> bool {
@@ -149,7 +178,7 @@ jobs:
                /// Which row an island is in, if it is on the bar at all.
                pub fn zone(&self, i: Island) -> Option<Zone> {
                    Self::ZONES.into_iter().find(|z| self.row(*z).contains(&i))
-          @@ -1164,6 +1216,17 @@ impl Default for Bar {
+          @@ -1164,6 +1245,20 @@ impl Default for Bar {
                        previews: Previews::Always,
                        peek: false,
                        meters: Meters::Full,
@@ -157,7 +186,10 @@ jobs:
           +            weather_size: WeatherSize::Medium,
           +            minimized: false,
           +            auto_minimize: false,
-          +            settings_size: WindowSize::Normal,
+          +            menu_zoom: 100.0,
+          +            start_zoom: 100.0,
+          +            window_zoom: 100.0,
+          +            mini: vec![MiniItem::Clock, MiniItem::Keyboard, MiniItem::Network, MiniItem::Sound, MiniItem::Battery, MiniItem::Weather, MiniItem::Pill],
           +            covered: false,
           +            unfolded: false,
           +            away: 0,
@@ -167,6 +199,16 @@ jobs:
                        disk: DiskShows::Free,
                        drive: String::new(),
                        adapter: String::new(),
+          @@ -1404,6 +1499,9 @@ impl Config {
+                   self.home.notifications || self.alerts.in_pill || self.alerts.codes
+               }
+               pub fn repair(&mut self) {
+          +        for z in [&mut self.bar.menu_zoom, &mut self.bar.start_zoom, &mut self.bar.window_zoom] {
+          +            *z = if z.is_finite() { z.clamp(60.0, 140.0) } else { 100.0 };
+          +        }
+                   // A language this version does not have, from a newer one or a typo, follows the system.
+                   if crate::i18n::find(&self.general.language).is_none() {
+                       self.general.language = crate::i18n::AUTO.into();
           diff --git a/crates/platform/src/wins.rs b/crates/platform/src/wins.rs
           index 7d9e3b8..047c005 100644
           --- a/crates/platform/src/wins.rs
@@ -187,7 +229,7 @@ jobs:
                if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
                    return true;
           diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-          index e4a0142..95240b0 100644
+          index e4a0142..c5d60df 100644
           --- a/crates/shell/src/app.rs
           +++ b/crates/shell/src/app.rs
           @@ -95,6 +95,8 @@ pub enum Tick {
@@ -292,6 +334,15 @@ jobs:
                /// How far the pointer is from the edge the bar is at, if it is on that screen.
                pub fn depth(&self, s: &Overlay) -> Option<i32> {
                    let (x, y) = self.pointer();
+          @@ -2702,7 +2749,7 @@ impl App {
+                       let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
+                       let Some(bar) = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))) else { return Some(s.anchor(&self.st)) };
+                       let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
+          -            Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
+          +            Some(button.map_or(bar.rect, |b| bar.out(b.r)))
+                   });
+                   let fresh = self.panel() != Some(&what);
+                   let was = std::mem::take(&mut self.soft);
           @@ -2824,7 +2871,7 @@ impl App {
                            }
                        }
@@ -301,8 +352,80 @@ jobs:
                        What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
                        What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
                        What::Widget(Island::ScreenTime) => {
+          diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
+          index 8cf3f29..f8d9dc2 100644
+          --- a/crates/shell/src/input.rs
+          +++ b/crates/shell/src/input.rs
+          @@ -764,7 +764,7 @@ impl App {
+               /// What was pressed gives way and lights up at that point; `None` when it is let go.
+               fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
+                   let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+          -            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
+          +            s.page.press(cx, place, at.map(|(x, y)| s.to_page(x, y)))?;
+                       match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
+                           Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
+                           None => Ok(()),
+          @@ -959,6 +959,8 @@ impl App {
+                       Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
+                       Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
+                       Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
+          +            Slide::MenuZoom => self.set(|c| c.bar.menu_zoom = 60.0 + (v * 16.0).round() * 5.0),
+          +            Slide::StartZoom => self.set(|c| c.bar.start_zoom = 60.0 + (v * 16.0).round() * 5.0),
+                       Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+                   }
+               }
+          @@ -984,10 +986,11 @@ impl App {
+                       return;
+                   }
+                   let Some(s) = screen.surface(*slot) else { return };
+          +        let (px, py) = s.to_page(x, y);
+                   if let Some(icon) = icon {
+          -            icon.move_to(x - s.rect.x, y - s.rect.y, screen.scale);
+          +            icon.move_to(px, py, screen.scale * s.k);
+                   }
+          -        let cell = s.page.pin_cell(x - s.rect.x, y - s.rect.y);
+          +        let cell = s.page.pin_cell(px, py);
+                   let outside = self.st.start_folder.is_some() && !s.rect.contains(x, y) && screen.hit(&self.st, x, y).is_some_and(|(slot, _)| screen.surface(slot).is_some_and(|s| s.what == What::Start));
+                   let Some(d) = &mut self.st.pin_drag else { return };
+                   let old = (d.gap, d.target);
+          @@ -1094,7 +1097,7 @@ impl App {
+               fn scroll_to(&mut self, n: usize, slot: Slot, y: f32) {
+                   let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+                       let what = s.what.clone();
+          -            s.page.drag(cx, &what, y - s.rect.y)
+          +            s.page.drag(cx, &what, (y - s.rect.y) / s.k)
+                   });
+                   self.rests();
+               }
+          @@ -1302,7 +1305,7 @@ impl App {
+                   if self.composing() {
+                       self.cancel_ime();
+                   }
+          -        let Some((r, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.offset(s.rect.x, 0.0), q))) else { return };
+          +        let Some((r, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (s.out(r), q * s.k))) else { return };
+                   let sh = self.gfx.shared.clone();
+                   let masked = self.st.masked(f);
+                   let Some(t) = self.st.drafts.get_mut(&f) else { return };
+          @@ -1758,7 +1761,7 @@ impl App {
+                   if self.st.field.is_some() {
+                       if let Some((n, slot)) = self.front() {
+                           let s = &self.screens[n];
+          -                if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
+          +                if let Some(r) = s.surface(slot).and_then(|f| Some(f.out(f.page.caret()?))) {
+                               let r = crate::surface::px(r, s.scale);
+                               win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
+                           }
+          @@ -1800,7 +1803,7 @@ impl App {
+                           let from = self.screen(here).and_then(|s| {
+                               let bar = s.surface(Slot::Bar(Island::Apps)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
+                               let button = bar.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Start)));
+          -                    Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
+          +                    Some(button.map_or(bar.rect, |b| bar.out(b.r)))
+                           });
+                           if let Some(r) = from {
+                               self.open_menu(What::Menu(Menu::System), here, r.cx(), r.cy());
           diff --git a/crates/shell/src/layout.rs b/crates/shell/src/layout.rs
-          index ab4c66f..b5998a1 100644
+          index ab4c66f..8aeca71 100644
           --- a/crates/shell/src/layout.rs
           +++ b/crates/shell/src/layout.rs
           @@ -12,7 +12,19 @@ pub const GAP: f32 = 8.0;
@@ -335,7 +458,7 @@ jobs:
                ((st.cfg.bar.distance - 4.0) / 2.0).round()
            }
            
-          @@ -37,9 +52,16 @@ pub fn mirrored(st: &State) -> bool {
+          @@ -37,9 +52,21 @@ pub fn mirrored(st: &State) -> bool {
            /// upright bar there is room enough without that.
            pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
                let bar = &st.cfg.bar;
@@ -345,15 +468,20 @@ jobs:
           +    let zone = |i: Island| match i {
           +        Island::Status if mini => Some(Zone::Right),
           +        Island::Pill if mini => Some(Zone::Middle),
+          +        _ if mini => Some(Zone::Left),
           +        _ => bar.zone(i),
           +    };
                let (width, grown) = (edge.turn((ctx.w, ctx.h)).0, grown.filter(|_| !edge.upright()));
           -    let order: Vec<_> = st.islands_on(ctx.monitor).collect();
-          +    let order: Vec<_> = st.islands_on(ctx.monitor).filter(|i| !mini || matches!(i, Island::Pill | Island::Status)).collect();
+          +    let order: Vec<_> = if mini {
+          +        bar.mini_islands().chain([Island::Pill, Island::Status]).collect()
+          +    } else {
+          +        st.islands_on(ctx.monitor).collect()
+          +    };
                let at = |i: Island| order.iter().position(|o| *o == i).unwrap_or(0);
                let from_pill = |i: Island| at(i).abs_diff(at(Island::Pill));
                let long = |ctx: Ctx, i: Island| match i {
-          @@ -50,7 +72,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -50,7 +77,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                // Keep the user's position in the order even when all favourite apps are closed.
                items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
                // A panel that grows out of the pill brings it back while it is open.
@@ -362,7 +490,7 @@ jobs:
                    items.retain(|i| i.kind != Island::Pill);
                }
                // The apps take what the others leave.
-          @@ -74,14 +96,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -74,14 +101,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
                    i.w = long(*ctx, Island::Apps);
                }
@@ -380,7 +508,7 @@ jobs:
                        _ => match at(i).cmp(&at(Island::Pill)) {
                            Ordering::Less => 1.0,
                            Ordering::Equal => 0.5,
-          @@ -91,14 +113,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+          @@ -91,14 +118,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                    placed = grow(&placed, i, s.0, hold, width, GAP, margin);
                }
                let place = |p: Placed<Island>| {
@@ -402,9 +530,27 @@ jobs:
                let mut out: Vec<_> = placed.into_iter().map(place).collect();
                if edge.upright() && !st.pill_away(ctx.monitor) {
           diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-          index c4e9e15..5c2ef69 100644
+          index c4e9e15..7415b3d 100644
           --- a/crates/shell/src/overlay.rs
           +++ b/crates/shell/src/overlay.rs
+          @@ -371,7 +371,7 @@ impl Overlay {
+               /// Where the icon of an app rests, in pixels of the desktop.
+               pub fn icon(&self, id: &str) -> Option<[i16; 4]> {
+                   let bar = self.surface(Slot::Bar(Island::Apps)).filter(|_| self.side.shows(Island::Apps))?;
+          -        let r = bar.page.out.sprites.iter().find(|s| s.key == id)?.r.offset(bar.rect.x, bar.rect.y);
+          +        let r = bar.out(bar.page.out.sprites.iter().find(|s| s.key == id)?.r);
+                   pixels(r, self.scale, (self.m.x, self.m.y))
+               }
+               /// How strong the shadows are, and how round.
+          @@ -434,7 +434,7 @@ impl Overlay {
+                   self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+                   self.feel(st)?;
+                   let mut done = Ok(());
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                   for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+                       // As in `refresh`, one that fails does not keep the others from it.
+                       done = done.and(s.redo(&cx, &self.style));
           @@ -455,7 +455,7 @@ impl Overlay {
                        self.forget_strip();
                        return;
@@ -440,11 +586,172 @@ jobs:
                        Backing::Off => false,
                        Backing::Filled => self.filled,
                        Backing::Always => !self.kept_off,
+          @@ -624,7 +625,7 @@ impl Overlay {
+                       Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
+                   };
+                   let source_was = panel.as_ref().and_then(|p| source(&p.what, &self.bar));
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                   let size = (self.m.w as f32, self.m.h as f32);
+                   let first = self.bar.is_empty();
+                   let unseen = std::mem::take(&mut self.unseen);
+          @@ -665,7 +666,7 @@ impl Overlay {
+                                       }
+                                   }
+                                   if *i == Island::Apps {
+          -                            s.page.turn(&cx, panel.as_ref().is_some_and(|p| p.what == What::Start))?;
+          +                            s.page.turn(&cx.zoomed(s.k), panel.as_ref().is_some_and(|p| p.what == What::Start))?;
+                                   }
+                                   painted
+                               };
+          @@ -722,7 +723,7 @@ impl Overlay {
+                   if first {
+                       self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
+                   }
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+           
+                   // What floats: at most one popover, one sheet, one menu, one tooltip.
+                   let floating =
+          @@ -849,7 +850,7 @@ impl Overlay {
+                   let (r, by) = layout::aside(self.ctx, (s.rect.w, s.rect.h), by);
+                   if r != s.rect {
+                       let what = s.what.clone();
+          -            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                       let _ = s.update(&cx, &what, r, 0, None);
+                       self.mask(st);
+                   }
+          @@ -877,7 +878,7 @@ impl Overlay {
+                   if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
+                       return Ok(());
+                   }
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                   let size = (self.m.w as f32, self.m.h as f32);
+                   let card = cargo.and_then(|c| Some((What::Carried(c.win), self.carried(c)?)));
+                   match (self.cargo.as_mut(), &card) {
+          @@ -996,7 +997,7 @@ impl Overlay {
+               }
+               fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
+                   let k = self.scale;
+          -        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+          +        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(s.out(*r), k)))).collect()
+               }
+           
+               /// How thick the part of a hidden bar is that waits for the pointer.
+          @@ -1030,7 +1031,7 @@ impl Overlay {
+                   }
+                   for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.note, &self.menu].into_iter().flatten()) {
+                       let r = px(s.rect, k);
+          -            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, (s.rect.w, s.rect.h)) * k) as i32));
+          +            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, (s.rect.w / s.k, s.rect.h / s.k)) * s.k * k) as i32));
+                   }
+                   if v != self.region {
+                       let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
+          @@ -1095,7 +1096,7 @@ impl Overlay {
+               }
+               /// Do something to a surface that may paint.
+               pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                   let surface = match s {
+                       Slot::Menu => self.menu.as_mut(),
+                       Slot::Note => self.note.as_mut(),
+          @@ -1103,6 +1104,7 @@ impl Overlay {
+                       Slot::Pop => self.pop.as_mut(),
+                       Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
+                   }?;
+          +        let cx = cx.zoomed(surface.k);
+                   Some(f(&cx, surface))
+               }
+               /// Where a tray icon goes that is let go at this point. `pinned`: it was taken from the bar.
+          @@ -1110,7 +1112,7 @@ impl Overlay {
+                   // Open panels are not the bar, even where they lie on it.
+                   let panels = [&self.menu, &self.sheet, &self.pop].into_iter().flatten().chain(self.bar.iter().map(|b| &b.1).filter(|s| !matches!(s.what, What::Island(_))));
+                   if let Some(s) = panels.into_iter().find(|s| s.rect.contains(x, y)) {
+          -            let over = s.page.out.spots.iter().find(|p| p.drag.is_some() && p.r.inset(-2.0, -2.0).offset(s.rect.x, s.rect.y).contains(x, y));
+          +            let over = s.page.out.spots.iter().find(|p| p.drag.is_some() && s.out(p.r.inset(-2.0, -2.0)).contains(x, y));
+                       return over.and_then(|p| p.drag.clone()).map_or(TrayDrop::Keep, TrayDrop::Among);
+                   }
+                   let islands = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
+          @@ -1126,7 +1128,7 @@ impl Overlay {
+                   let Some(tray) = self.surface(Slot::Bar(Island::Tray)).filter(|s| s.rect.inset(-14.0, -14.0).contains(x, y)) else { return TrayDrop::Keep };
+                   // The gap for the one on the pointer does not count.
+                   let along = |p: (f32, f32)| self.edge.turn(p).0 * if layout::mirrored(st) { -1.0 } else { 1.0 };
+          -        let centres = tray.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?, along(p.r.offset(tray.rect.x, tray.rect.y).center_point())))).filter(|p| p.0 != key);
+          +        let centres = tray.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?, along(tray.out(p.r).center_point())))).filter(|p| p.0 != key);
+                   TrayDrop::Pin(centres.filter(|p| p.1 > along((x, y))).map(|p| p.0.clone()).next())
+               }
+               /// What is at a point, from the top layer down.
+          @@ -1155,12 +1157,13 @@ impl Overlay {
+               }
+               pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
+                   let f = self.surface(s)?;
+          -        Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
+          +        Some((f.page.spot(p)?, f.out(f.page.place(p)?)))
+               }
+               /// Whether a list can be dragged by its edge there, and how far down the mark that is.
+               pub fn edge(&self, s: Slot, x: f32, y: f32) -> Option<f32> {
+                   let f = self.surface(s)?;
+          -        f.page.edge(x - f.rect.x, y - f.rect.y)
+          +        let (x, y) = f.to_page(x, y);
+          +        f.page.edge(x, y).map(|d| d * f.k)
+               }
+               pub fn island(&self, i: Island) -> Option<Rect> {
+                   self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
+          @@ -1208,7 +1211,7 @@ impl Overlay {
+               /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
+               /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
+               fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
+          -        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+          +        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, zoom: 1.0 };
+                   let x = from.unwrap_or(self.edge.turn((self.ctx.w, self.ctx.h)).0 / 2.0);
+                   // The pill alone comes out from below itself.
+                   let far = |s: Seat| if self.alone { 0.0 } else { (s.at - x).max(x - s.end()).max(0.0) };
+          @@ -1224,7 +1227,7 @@ impl Overlay {
+                       let _ = if on {
+                           let after = motion.wave(f - first);
+                           if i == Island::Apps {
+          -                    let _ = s.page.emerge(&cx, x - place.at, after);
+          +                    let _ = s.page.emerge(&cx.zoomed(s.k), x - place.at, after);
+                           }
+                           // What grows from less swings further, so the place of the pointer stands out.
+                           c.enter(self.away(st, s.rect, pull, 0.66 - 0.36 * near), motion.emerge(near), after, motion.content_out())
           diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
-          index 3bfa57a..dc2a22d 100644
+          index 3bfa57a..10f3b65 100644
           --- a/crates/shell/src/state.rs
           +++ b/crates/shell/src/state.rs
-          @@ -997,7 +997,21 @@ impl State {
+          @@ -133,6 +133,8 @@ pub enum Page {
+               General,
+               Look,
+               Bar,
+          +    /// The minimized bar.
+          +    Mini,
+               /// What the islands are and show.
+               Islands,
+               /// Their icons on the bar, their windows and the switching between them.
+          @@ -148,8 +150,8 @@ pub enum Page {
+               About,
+           }
+           impl Page {
+          -    pub const ALL: [Page; 14] =
+          -        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+          +    pub const ALL: [Page; 15] =
+          +        [Page::General, Page::Look, Page::Bar, Page::Mini, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+           }
+           
+           #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+          @@ -197,6 +199,8 @@ pub enum Slide {
+               Shadows,
+               Corners,
+               IconSize,
+          +    MenuZoom,
+          +    StartZoom,
+               Growth,
+               Recent,
+               Distance,
+          @@ -997,7 +1001,21 @@ impl State {
                        return;
                    }
                    let look = &self.cfg.look;
@@ -467,11 +774,46 @@ jobs:
                    let line = match look.border {
                        Border::Normal => return,
                        Border::Clear if dark => Color::WHITE.alpha(0.45),
+          @@ -1199,6 +1217,10 @@ impl State {
+                   self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
+               }
+               pub fn hide_on(&self, monitor: isize) -> Hide {
+          +        // The thin bar stays where it is.
+          +        if self.cfg.bar.folds() {
+          +            return Hide::Never;
+          +        }
+                   self.cfg.bar.hide_on(self.key(monitor))
+               }
+               /// The islands of a screen, from left to right.
           diff --git a/crates/shell/src/surface.rs b/crates/shell/src/surface.rs
-          index db9934e..46d8b36 100644
+          index db9934e..7355c83 100644
           --- a/crates/shell/src/surface.rs
           +++ b/crates/shell/src/surface.rs
-          @@ -790,7 +790,7 @@ impl Page {
+          @@ -29,6 +29,23 @@ pub struct Cx<'a> {
+               pub ctx: Ctx,
+               pub scale: f32,
+               pub lens: &'a Lens,
+          +    /// How much `scale` is enlarged for the page that is painted.
+          +    pub zoom: f32,
+          +}
+          +
+          +impl<'a> Cx<'a> {
+          +    /// The same for a page that is `k` times as large as the bar. Asking twice changes nothing.
+          +    pub fn zoomed(&self, k: f32) -> Cx<'a> {
+          +        let by = k / self.zoom;
+          +        let mut ctx = self.ctx;
+          +        (ctx.w, ctx.h) = (ctx.w / by, ctx.h / by);
+          +        Cx { gfx: self.gfx, st: self.st, motion: self.motion, ctx, scale: self.scale * by, lens: self.lens, zoom: k }
+          +    }
+          +}
+          +
+          +/// A place of the overlay in the units of a page that is `k` times as large.
+          +fn shrunk(r: Rect, k: f32) -> Rect {
+          +    rect(r.x / k, r.y / k, r.w / k, r.h / k)
+           }
+           
+           const TILE: f32 = 480.0;
+          @@ -790,7 +807,7 @@ impl Page {
                                    l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                                    holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                                }
@@ -480,6 +822,115 @@ jobs:
                                    // It stands on the edge of the screen; the mark turns around its middle.
                                    let ground = if s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
                                    l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
+          @@ -1178,23 +1195,37 @@ pub struct Surface {
+               old: Vec<(Page, Instant)>,
+               /// Where it is or is heading, in units of the interface.
+               pub rect: Rect,
+          +    /// How much larger than the bar its page is painted.
+          +    pub k: f32,
+           }
+           
+           impl Surface {
+          +    /// A point of the overlay, seen from the corner of the page and in its units.
+          +    pub fn to_page(&self, x: f32, y: f32) -> (f32, f32) {
+          +        ((x - self.rect.x) / self.k, (y - self.rect.y) / self.k)
+          +    }
+          +    /// A place of the page as one of the overlay.
+          +    pub fn out(&self, r: Rect) -> Rect {
+          +        rect(self.rect.x + r.x * self.k, self.rect.y + r.y * self.k, r.w * self.k, r.h * self.k)
+          +    }
+               /// `anchor`: the point that stays while the glass grows.
+               pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
+          +        let k = views::zoom(cx.st, what);
+          +        let cx = &cx.zoomed(k);
+                   let glass = Glass::new(cx.gfx, overlay)?;
+                   if matches!(what, What::Menu(_) | What::StartFolder(_)) {
+                       glass.over()?;
+                   }
+                   glass.style(style, &cx.st.pal)?;
+                   glass.set_anchor(anchor.0, anchor.1)?;
+          -        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+          +        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r, k };
+                   s.glass.move_to(s.shape(cx, r), None)?;
+          -        s.page.paint(cx, &s.glass, what, r, false)?;
+          +        s.page.paint(cx, &s.glass, what, shrunk(r, k), false)?;
+                   Ok(s)
+               }
+          +    /// `cx`: zoomed for this page; `r`: in the overlay.
+               fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+          +        let r = shrunk(r, self.k);
+                   Shape { rect: px(r, cx.scale), radius: views::radius(cx.st, &self.what, (r.w, r.h)) * cx.scale }
+               }
+               /// Find the icon on the current page, including its scroll offset and monitor scale.
+          @@ -1203,9 +1234,10 @@ impl Surface {
+                   let index = body.out.spots.iter().position(|s| matches!(s.act, Act::StartTile(Tile::Folder(f)) if f == id))?;
+                   let at = Place::Body(index);
+                   let icon = views::start::tile_icon(self.page.place(at)?);
+          -        self.page.in_view(at, icon).then(|| Shape { rect: px(icon.offset(self.rect.x, self.rect.y), scale), radius: views::start::FOLDER_RADIUS * scale })
+          +        self.page.in_view(at, icon).then(|| Shape { rect: px(self.out(icon), scale), radius: views::start::FOLDER_RADIUS * scale * self.k })
+               }
+               pub fn unfold(&self, cx: &Cx, icon: Option<Shape>) -> Result<()> {
+          +        let cx = &cx.zoomed(self.k);
+                   if self.glass.leaving() {
+                       // Reverse both fades and the shape spring without jumping back to the icon.
+                       for v in [&self.page.root, &self.page.above] {
+          @@ -1230,6 +1262,9 @@ impl Surface {
+               }
+               /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
+               pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
+          +        let k = views::zoom(cx.st, what);
+          +        let resized = k != self.k;
+          +        let cx = &cx.zoomed(k);
+                   let key = views::key(cx.st, what, cx.ctx.monitor);
+                   let mut change = views::change(&self.key, &key);
+                   let other = self.what != *what;
+          @@ -1238,7 +1273,14 @@ impl Surface {
+                   if change == views::Change::InPlace && other && !stays && !views::flows(&self.what, what) {
+                       change = views::Change::Page;
+                   }
+          +        // Another size of the page needs all of it anew.
+          +        if resized {
+          +            change = views::Change::Page;
+          +        }
+                   self.what = what.clone();
+          +        self.k = k;
+          +        // The page counts in its own units.
+          +        let (place, r) = (r, shrunk(r, k));
+                   let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
+                   if change == views::Change::Content {
+                       // The chrome is painted again where it stands; only the list cross-fades.
+          @@ -1274,17 +1316,19 @@ impl Surface {
+                   } else if sized || other || dirty & views::topics(what) != 0 {
+                       self.page.paint(cx, &self.glass, what, r, false)?;
+                   }
+          -        self.rect = r;
+          -        self.glass.move_to(self.shape(cx, r), spring)
+          +        self.rect = place;
+          +        self.glass.move_to(self.shape(cx, place), spring)
+               }
+               /// Colours or sizes changed: start over, without a transition.
+               pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
+          +        self.k = views::zoom(cx.st, &self.what);
+          +        let cx = &cx.zoomed(self.k);
+                   self.glass.style(style, &cx.st.pal)?;
+                   for (p, _) in self.old.drain(..) {
+                       p.remove(&self.glass);
+                   }
+                   let mut next = Page::new(cx, &self.glass)?;
+          -        next.paint(cx, &self.glass, &self.what, self.rect, false).inspect_err(|_| next.remove(&self.glass))?;
+          +        next.paint(cx, &self.glass, &self.what, shrunk(self.rect, self.k), false).inspect_err(|_| next.remove(&self.glass))?;
+                   if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
+                       b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
+                   }
+          @@ -1296,7 +1340,7 @@ impl Surface {
+               }
+               /// A point of the overlay as a point of the page, if it is on this glass.
+               pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+          -        self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
+          +        self.rect.contains(x, y).then(|| self.to_page(x, y))
+               }
+               pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+                   let glass = &self.glass;
           diff --git a/crates/shell/src/ui.rs b/crates/shell/src/ui.rs
           index 03ae10a..fa6afab 100644
           --- a/crates/shell/src/ui.rs
@@ -496,8 +947,21 @@ jobs:
                            let (round, colour) = match d {
                                Drawn::Squares => (0.0, c.text),
                                _ => (s * 0.38, if (dx * dy > 0.0) != p.mirrored() { c.accent } else { c.accent.mix(c.text, 0.55) }),
+          diff --git a/crates/shell/src/uia.rs b/crates/shell/src/uia.rs
+          index 63ae7d5..e2be7e2 100644
+          --- a/crates/shell/src/uia.rs
+          +++ b/crates/shell/src/uia.rs
+          @@ -136,7 +136,7 @@ pub fn publish(a: &App) {
+                               parent: group,
+                               name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
+                               role: Some(spot.role),
+          -                    r: px(r.offset(f.rect.x, f.rect.y)),
+          +                    r: px(f.out(r)),
+                               value: spot.value,
+                               text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
+                               secret: field == Some(Field::WifiPassword),
           diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
-          index ee579e0..e53fffe 100644
+          index ee579e0..01f91ba 100644
           --- a/crates/shell/src/views/bar.rs
           +++ b/crates/shell/src/views/bar.rs
           @@ -1,12 +1,12 @@
@@ -511,7 +975,7 @@ jobs:
            use smooth_core::bluetooth::{rings, DeviceKind};
            use smooth_core::color::{Color, Palette};
           -use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
-          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize, StartMark};
+          +use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol, WeatherSize, StartMark, MiniItem};
            use smooth_core::date::{countdown, minutes, Date};
            use smooth_core::feeds::Sky;
            use smooth_core::i18n::{comma, pair, plural, span, tr};
@@ -532,17 +996,65 @@ jobs:
                        _ => H,
                    };
                    Flow { ui, sh, c: st.pal, x: 0.0, h, down }
-          @@ -127,13 +130,27 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+          @@ -126,14 +129,75 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
+           }
            pub fn pill_height(st: &State, monitor: isize) -> f32 {
                match st.pill(monitor) {
+          +        _ if st.cfg.bar.is_minimized() => THIN,
                    Pill::Toast => 62.0,
-          +        Pill::Idle if st.cfg.bar.is_minimized() => THIN,
                    _ => PILL_H,
                }
            }
           +/// The pill of a minimized bar, while it has nothing to tell.
           +fn is_handle(st: &State, i: Island, monitor: isize) -> bool {
-          +    i == Island::Pill && st.cfg.bar.is_minimized() && st.pill(monitor) == Pill::Idle
+          +    // Without the pill there, only what cannot wait is said.
+          +    let quiet = match st.pill(monitor) {
+          +        Pill::Idle => true,
+          +        Pill::Toast | Pill::Code => false,
+          +        _ => !st.cfg.bar.mini_shows(MiniItem::Pill),
+          +    };
+          +    i == Island::Pill && st.cfg.bar.is_minimized() && quiet
+          +}
+          +/// What the pill tells, in one line that fits the thin bar.
+          +fn mini_pill(f: &mut Flow, st: &State, ctx: Ctx) {
+          +    let c = f.c;
+          +    let what = st.pill(ctx.monitor);
+          +    let mut picture = None;
+          +    let (glyph, says) = match &what {
+          +        Pill::Media => match &st.track {
+          +            Some(t) => {
+          +                picture = Some(t.app.clone());
+          +                (g::PLAY, if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) })
+          +            }
+          +            None => return handle(f),
+          +        },
+          +        Pill::Toast => match &st.toast {
+          +            Some(t) => {
+          +                let n = &t.note;
+          +                let title = if n.title.is_empty() { &n.app } else { &n.title };
+          +                (g::BELL, if n.body.is_empty() { title.clone() } else { format!("{title}: {}", n.body.replace('\n', " · ")) })
+          +            }
+          +            None => return handle(f),
+          +        },
+          +        Pill::Volume => (volume_glyph(st), percent(st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| l.1))),
+          +        Pill::Light => (g::SUN, percent(st.light.map_or(0.0, |l| l.0))),
+          +        Pill::Keyboard => (g::KEYBOARD, st.keyboard.layout().map_or(String::new(), |l| l.name.clone())),
+          +        Pill::Hint => (g::BELL, st.hint.as_ref().map_or(String::new(), |h| format!("{} {}", h.what, h.how).trim().to_string())),
+          +        _ => (g::BELL, whole(st, Island::Pill, ctx.monitor).map_or(String::new(), |w| w.0)),
+          +    };
+          +    let w = f.wide(&says, 12.5, 600).ceil() + 1.0;
+          +    f.gap(10.0);
+          +    f.add(18.0, |ui, r| {
+          +        let r = r.center(18.0, 18.0);
+          +        match (&st.cover, picture) {
+          +            (Some(k), Some(_)) => ui.p.image(&k.1, r, 5.0, 1.0),
+          +            (None, Some(app)) => ui.picture(&IconRef::App(app), r),
+          +            _ => ui.p.icon(glyph, r, 14.0, c.accent),
+          +        }
+          +    });
+          +    f.gap(8.0);
+          +    f.add(w.min(320.0), |ui, r| ui.text(&says, r, 12.5, 600, c.text));
+          +    f.gap(12.0);
           +}
           +/// The line in the middle. A click on it brings the whole bar back.
           +fn handle(f: &mut Flow) {
@@ -561,7 +1073,7 @@ jobs:
                    let a = ui.p.area();
                    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
                    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-          @@ -200,6 +217,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
+          @@ -200,6 +264,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                match i {
                    Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
                    Island::Cpu => percent(s.cpu),
@@ -569,7 +1081,7 @@ jobs:
                    Island::Gpu => match gpu(st) {
                        (None, _) => String::new(),
                        (Some(g), GpuShows::Load) => percent(g.load),
-          @@ -255,6 +273,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
+          @@ -255,6 +320,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                    Island::Gpu => w("Graphics card"),
                    Island::Disk => w("Disks"),
                    Island::Network => w("Network"),
@@ -581,7 +1093,7 @@ jobs:
                    Island::Ai => w("AI limits"),
                    Island::Github => w("GitHub"),
                    Island::ScreenTime => w("Screen time"),
-          @@ -360,17 +383,44 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
+          @@ -360,17 +430,44 @@ pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize
                ui.p.chart(r, &all, width, load_color(&ui.c, last), true);
            }
            
@@ -636,7 +1148,7 @@ jobs:
            }
            fn in_units(st: &State, t: f32) -> (i32, &'static str) {
                let (t, unit) = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { (t * 1.8 + 32.0, "°F") } else { (t, "°C") };
-          @@ -620,6 +670,20 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
+          @@ -620,9 +717,24 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
            }
            
            fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -657,7 +1169,11 @@ jobs:
                let c = f.c;
                let day = Date::of(st.now);
                match i {
-          @@ -646,9 +710,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          +        Island::Pill if st.cfg.bar.is_minimized() => return mini_pill(f, st, ctx),
+                   Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
+                   Island::Pill => return pill(f, st, ctx),
+                   Island::Apps => return apps(f, st, ctx),
+          @@ -646,21 +758,24 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                s.tip = tip;
                            }
                        };
@@ -670,36 +1186,89 @@ jobs:
                                f.step(5.0);
                                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                            });
-          @@ -660,7 +725,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                       }
+          -            if let Some(l) = st.keyboard.layout() {
+          +            let mini = st.cfg.bar.is_minimized();
+          +            let wanted = |m: MiniItem| !mini || st.cfg.bar.mini_shows(m);
+          +            if let Some(l) = st.keyboard.layout().filter(|_| wanted(MiniItem::Keyboard)) {
+                           chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
+                               // As wide as the widest of them, so that the clock stays where it is.
+                               let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
                                f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
                            });
                        }
           -            let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
-          +            let rings = if st.cfg.status.devices && !st.cfg.bar.is_minimized() { rings(&st.net.devices) } else { vec![] };
+          +            let rings = if st.cfg.status.devices && !mini || mini && st.cfg.bar.mini_shows(MiniItem::Bluetooth) { rings(&st.net.devices) } else { vec![] };
                        if !rings.is_empty() {
                            let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
                            chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
-          @@ -708,9 +773,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -674,7 +789,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                               }
+                           });
+                       }
+          -            let shown = symbols(st);
+          +            let mut shown = symbols(st);
+          +            shown.retain(|s| match s {
+          +                Symbol::Network => wanted(MiniItem::Network),
+          +                Symbol::Sound => wanted(MiniItem::Sound),
+          +                Symbol::Battery => wanted(MiniItem::Battery),
+          +                _ => true,
+          +            });
+                       if !shown.is_empty() {
+                           let words = status(st);
+                           chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+          @@ -708,9 +829,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                            });
                        }
                        // All of a date in numbers is too long for an upright bar.
           -            let date = st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date });
           +            let shows = if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date };
-          +            // The minimized bar has the time alone.
-          +            let date = st.bar_date(if st.cfg.bar.is_minimized() { DateShows::Off } else { shows });
+          +            // The minimized bar has the date only if it is asked for.
+          +            let shows = match shows {
+          +                _ if !mini => shows,
+          +                _ if !st.cfg.bar.mini_shows(MiniItem::Date) => DateShows::Off,
+          +                DateShows::Off => DateShows::Day,
+          +                shows => shows,
+          +            };
+          +            let date = st.bar_date(shows);
                        // With everything hidden there would be no island left to click on.
           -            let clock = st.cfg.status.shows(Symbol::Clock) || date.is_empty() && f.x == 6.0;
-          +            let clock = st.cfg.status.shows(Symbol::Clock) || date.is_empty() && f.x == 6.0 + lead;
+          +            let clock = st.cfg.status.shows(Symbol::Clock) && wanted(MiniItem::Clock) || date.is_empty() && f.x == 6.0 + lead;
                        if !clock && date.is_empty() {
                            f.gap(6.0);
                            return;
-          @@ -757,6 +824,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+          @@ -725,7 +854,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+                           if !clock {
+                               return f.text(&date, 13.0, 400, c.dim);
+                           }
+          -                if st.cfg.status.two_lines && !date.is_empty() {
+          +                if st.cfg.status.two_lines && !date.is_empty() && !mini {
+                               let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
+                               return f.add(w, |ui, r| {
+                                   ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
+          @@ -745,6 +874,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+               }
+               let form = match i.meter() {
+                   true if f.down => Meters::Compact,
+          +        // In the thin bar a ring fits, and a curve or two lines do not.
+          +        true if st.cfg.bar.is_minimized() => {
+          +            if i == Island::Network {
+          +                Meters::Full
+          +            } else {
+          +                Meters::Compact
+          +            }
+          +        }
+                   true => st.cfg.bar.meters,
+                   false => Meters::Full,
+               };
+          @@ -757,6 +894,26 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                };
                f.gap(before);
                match i {
           +        Island::Weather => match &st.weather {
           +            Some(w) => {
-          +                let (picture, number, words) = match st.cfg.bar.weather_size {
+          +                let size = if st.cfg.bar.is_minimized() { WeatherSize::Small } else { st.cfg.bar.weather_size };
+          +                let (picture, number, words) = match size {
           +                    WeatherSize::Small => (18.0, 12.0, 11.5),
           +                    WeatherSize::Medium => (23.0, 13.5, 12.5),
           +                    WeatherSize::Large => (30.0, 16.0, 14.0),
@@ -719,7 +1288,7 @@ jobs:
                    Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
                    Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
                    Island::Gpu => match gpu(st) {
-          @@ -1036,7 +1122,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+          @@ -1036,7 +1193,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                            _ => Drawn::Mark,
                        };
@@ -735,7 +1304,7 @@ jobs:
                        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
                        s.alt = Act::Open(What::Menu(Menu::System));
                        s.pic = Some(START.into());
-          @@ -1235,7 +1328,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
+          @@ -1235,7 +1399,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                        (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
                        (AtRest::Weather, Some(w)) => {
                            f.gap(16.0);
@@ -744,7 +1313,7 @@ jobs:
                            f.gap(8.0);
                            f.text(&degrees(st, w.temp), 13.5, 600, c.text);
                            f.gap(8.0);
-          @@ -1513,7 +1606,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
+          @@ -1513,7 +1677,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                    Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
                        (AtRest::Weather, Some(w)) => {
                            f.gap(8.0);
@@ -773,7 +1342,7 @@ jobs:
                            i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                            i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
           diff --git a/crates/shell/src/views/mod.rs b/crates/shell/src/views/mod.rs
-          index 9bf5a62..c7d018b 100644
+          index 9bf5a62..4de690a 100644
           --- a/crates/shell/src/views/mod.rs
           +++ b/crates/shell/src/views/mod.rs
           @@ -102,6 +102,8 @@ pub fn topics(w: &What) -> u32 {
@@ -785,27 +1354,46 @@ jobs:
                    What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
                    What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
                    What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
-          @@ -219,7 +221,14 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
-                   What::Menu(m) => menu::size(st, sh, ctx, m),
-                   What::Note => note::size(st, sh),
-                   What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
-          -        What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
-          +        What::Settings(_) => {
-          +            let k = match st.cfg.bar.settings_size {
-          +                smooth_core::config::WindowSize::Normal => 1.0,
-          +                smooth_core::config::WindowSize::Large => 1.2,
-          +                smooth_core::config::WindowSize::Huge => 1.4,
-          +            };
-          +            ((settings::W * k).min(ctx.w - 24.0), (settings::H * k).min(ctx.h - 90.0))
-          +        }
-                   What::Welcome(_) => welcome::SIZE,
-               }
+          @@ -199,8 +201,25 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
+               Key { shell, content }
            }
+           
+          +/// How much smaller or larger than the bar something that floats is.
+          +pub fn zoom(st: &State, w: &What) -> f32 {
+          +    let percent = match w {
+          +        What::Island(_) | What::Tip(_) | What::Carried(_) | What::Welcome(_) | What::Switcher => 100.0,
+          +        What::Start | What::StartFolder(_) => st.cfg.bar.start_zoom,
+          +        What::Settings(_) => st.cfg.bar.window_zoom,
+          +        _ => st.cfg.bar.menu_zoom,
+          +    };
+          +    percent / 100.0
+          +}
+          +
+           /// Size in units of the interface, before scaling.
+          -pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+          +pub fn size(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> (f32, f32) {
+          +    let k = zoom(st, w);
+          +    (ctx.w, ctx.h) = (ctx.w / k, ctx.h / k);
+          +    let (width, height) = unzoomed(st, sh, ctx, w);
+          +    (width * k, height * k)
+          +}
+          +fn unzoomed(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+               match w {
+                   What::Island(i) => bar::size(st, sh, ctx, *i),
+                   What::Home => home::size(st, ctx),
           diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 5ef7dd4..b58c734 100644
+          index 5ef7dd4..ba53981 100644
           --- a/crates/shell/src/views/settings.rs
           +++ b/crates/shell/src/views/settings.rs
-          @@ -323,6 +323,7 @@ pub fn island_name(i: Island) -> &'static str {
+          @@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
+                   Page::General => (g::SETTINGS, tr("General")),
+                   Page::Look => (g::BRUSH, tr("Appearance")),
+                   Page::Bar => (g::BAR, tr("Bar")),
+          +        Page::Mini => (g::BAR, tr("Minimized bar")),
+                   Page::Islands => (g::ISLANDS, tr("Islands")),
+                   Page::Apps => (g::APPS, tr("Apps and windows")),
+                   Page::Home => (g::HOME, tr("Home panel")),
+          @@ -323,6 +324,7 @@ pub fn island_name(i: Island) -> &'static str {
                    Island::Gpu => tr("Graphics card"),
                    Island::Disk => tr("Disks"),
                    Island::Network => tr("Network"),
@@ -813,18 +1401,34 @@ jobs:
                    Island::Ai => tr("AI limits"),
                    Island::Github => "GitHub",
                    Island::ScreenTime => tr("Screen time"),
-          @@ -376,6 +377,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+          @@ -376,10 +378,18 @@ fn keys_of(p: Page) -> &'static [&'static str] {
                        "bar.reserve_space",
                        "bar.distance",
                        "bar.backing",
-          +            "bar.minimized",
-          +            "bar.auto_minimize",
-          +            "bar.settings_size",
+          +            "bar.menu_zoom",
+          +            "bar.start_zoom",
+          +            "bar.window_zoom",
           +            "bar.start_mark",
                        "bar.locked",
                        "bar.scrolling",
                    ],
-          @@ -577,9 +582,9 @@ fn look(l: &mut List) {
+          +        Page::Mini => &["bar.minimized", "bar.auto_minimize", "bar.mini"],
+                   Page::Islands => &[
+          +            "bar.lengths",
+          +            "bar.weather_text",
+          +            "bar.weather_size",
+                       "bar.order",
+                       "bar.left",
+                       "bar.right",
+          @@ -509,6 +519,7 @@ fn page_rows(l: &mut List, p: Page) {
+                   Page::General => general(l),
+                   Page::Look => look(l),
+                   Page::Bar => bar(l),
+          +        Page::Mini => minimized(l),
+                   Page::Islands => islands(l),
+                   Page::Apps => apps(l),
+                   Page::Home => home(l),
+          @@ -577,9 +588,9 @@ fn look(l: &mut List) {
                        l.pick(
                            tr("Background"),
                            tr("Live blurs what is behind; wallpaper costs less"),
@@ -836,21 +1440,59 @@ jobs:
                            l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
                        }
                    } else {
-          @@ -700,6 +705,13 @@ fn bar(l: &mut List) {
+          @@ -654,6 +665,39 @@ fn hiding_note(l: &mut List, now: Hide) {
+               }
+           }
+           
+          +/// All about the minimized bar.
+          +fn minimized(l: &mut List) {
+          +    let cfg = &l.ui.st.cfg;
+          +    if cfg.bar.edge.upright() {
+          +        l.note(tr("A bar at the left or the right cannot be minimized."));
+          +        return;
+          +    }
+          +    l.section(tr("When"));
+          +    l.toggle(tr("Minimized bar"), tr("A thin strip. It opens while the pointer is on it."), cfg.bar.minimized, |c| c.bar.minimized ^= true);
+          +    l.toggle(tr("Minimize while an app is maximized"), tr("It opens while the pointer is on it"), cfg.bar.auto_minimize, |c| c.bar.auto_minimize ^= true);
+          +    l.note(tr("While it is minimized the bar stays, also if it is set to hide by itself."));
+          +    l.section(tr("What it shows"));
+          +    for (m, name) in [
+          +        (MiniItem::Clock, tr("Clock")),
+          +        (MiniItem::Date, tr("Date")),
+          +        (MiniItem::Keyboard, tr("Keyboard language")),
+          +        (MiniItem::Network, tr("Wi-Fi or network")),
+          +        (MiniItem::Sound, tr("Sound")),
+          +        (MiniItem::Battery, tr("Battery")),
+          +        (MiniItem::Bluetooth, tr("Bluetooth devices")),
+          +        (MiniItem::Weather, tr("Weather")),
+          +        (MiniItem::Pill, tr("Music and news from the pill")),
+          +        (MiniItem::Cpu, tr("Processor")),
+          +        (MiniItem::Memory, tr("Memory")),
+          +        (MiniItem::Gpu, tr("Graphics card")),
+          +        (MiniItem::Disk, tr("Disks")),
+          +        (MiniItem::Traffic, tr("Network speed")),
+          +    ] {
+          +        l.switch(name, "", cfg.bar.mini_shows(m), Act::Set(Rc::new(move |c: &mut Config| c.bar.toggle_mini(m))));
+          +    }
+          +    l.note(tr("Notifications and codes show even with the pill off."));
+          +}
+          +
+           fn bar(l: &mut List) {
+               let st = l.ui.st;
+               let cfg = &st.cfg;
+          @@ -700,6 +744,11 @@ fn bar(l: &mut List) {
                    tr("One strip of glass from side to side"),
                    picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
                );
-          +    if !cfg.bar.edge.upright() {
-          +        l.toggle(tr("Minimized bar"), tr("A thin strip with the clock and status. It opens while the pointer is on it."), cfg.bar.minimized, |c| c.bar.minimized ^= true);
-          +    }
-          +    if !cfg.bar.edge.upright() {
-          +        l.toggle(tr("Minimize while an app is maximized"), tr("It opens while the pointer is on it"), cfg.bar.auto_minimize, |c| c.bar.auto_minimize ^= true);
-          +    }
-          +    l.pick(tr("Settings window size"), "", picks!(cfg.bar.settings_size, bar.settings_size; tr("Normal") => WindowSize::Normal, tr("Large") => WindowSize::Large, tr("Huge") => WindowSize::Huge));
+          +    l.section(tr("Size of floating windows"));
+          +    l.amount(tr("Menus and panels"), &format!("{} %", cfg.bar.menu_zoom as u32), (cfg.bar.menu_zoom - 60.0) / 80.0, Slide::MenuZoom);
+          +    l.amount(tr("Start"), &format!("{} %", cfg.bar.start_zoom as u32), (cfg.bar.start_zoom - 60.0) / 80.0, Slide::StartZoom);
+          +    l.pick(tr("Settings window"), "", picks!(cfg.bar.window_zoom, bar.window_zoom; "70 %" => 70.0, "80 %" => 80.0, "90 %" => 90.0, "100 %" => 100.0, "120 %" => 120.0, "140 %" => 140.0));
+          +    l.section(tr("Behaviour"));
                l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
                l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
                if !cfg.bar.edge.upright() {
-          @@ -760,6 +772,19 @@ fn islands(l: &mut List) {
+          @@ -760,6 +809,19 @@ fn islands(l: &mut List) {
                            l.pick(island_name(i), sub, &places)
                        }
                    }
@@ -870,7 +1512,7 @@ jobs:
                    if i == Island::Disk && now.is_some() {
                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
                        // Known since the island measures them.
-          @@ -1062,6 +1087,7 @@ fn search(l: &mut List) {
+          @@ -1062,6 +1124,7 @@ fn search(l: &mut List) {
                if cfg.general.win_key {
                    buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
                }
@@ -878,7 +1520,7 @@ jobs:
                l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
                l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
                // Floating panels are at their buttons, and so is Start then.
-          @@ -1070,7 +1096,7 @@ fn search(l: &mut List) {
+          @@ -1070,7 +1133,7 @@ fn search(l: &mut List) {
                let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
                let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
                l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
